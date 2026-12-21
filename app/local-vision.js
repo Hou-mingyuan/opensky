@@ -1,5 +1,11 @@
 const { conversation } = require("./conversation");
-const { LocalCommands, validate, tool } = require("./commands");
+const {
+  LocalCommands,
+  validate,
+  tool,
+  supportsReferences,
+  usesReference,
+} = require("./commands");
 const { View, desktopTool, zoomInstructions } = require("./zoom");
 const { complete } = require("./complete");
 const { pointTarget } = require("./controls/map");
@@ -40,7 +46,7 @@ const step = (actions, needs, outcome = effect) => ({
 });
 const point = { x: at(1000), y: at(1000) };
 const readOnly = { type: "string", enum: ["none"] };
-const strict = (zoom) => ({
+const strict = (client) => ({
   anyOf: [
     {
       type: "object",
@@ -58,11 +64,14 @@ const strict = (zoom) => ({
           items: {
             anyOf: [
               step(["click", "double_click", "right_click"], point),
+              ...(supportsReferences(client)
+                ? [step(["click_control"], { ref: { type: "string" } })]
+                : []),
               step(["type", "press", "open"], { text }),
               step(["scroll"], {
                 dy: { type: "integer", minimum: -1500, maximum: 1500 },
               }),
-              ...(zoom
+              ...(client.zoom
                 ? [
                     step(
                       ["zoom"],
@@ -103,6 +112,7 @@ const repeats = (before, now) =>
     const old = before[i];
     return (
       step.action === old.action &&
+      step.ref === old.ref &&
       step.text === old.text &&
       step.dy === old.dy &&
       Math.abs((step.x ?? 0) - (old.x ?? 0)) <= 25 &&
@@ -161,13 +171,14 @@ class LocalVision {
     this.speech.push(bytes);
   }
   async complete(messages, point, signal, options = {}) {
-    const { textOnly = false, schema = strict(this.zoom) } = options;
+    const { textOnly = false, schema = strict(this) } = options;
     const { studio, here } = this;
     const url = here
       ? (await this.server()) + "/v1/chat/completions"
       : studio
         ? endpoint("studio") + "/v1/chat/completions"
         : endpoint("ollama") + "/api/chat";
+    signal.throwIfAborted();
     const common = { model: this.model, stream: false, messages };
     const body = studio
       ? {
@@ -214,6 +225,8 @@ class LocalVision {
     }).catch((error) => {
       throw requestError(error);
     });
+    // The transport can finish even after its deadline fired.
+    if (requestSignal.aborted) throw requestError();
     if (!response.ok)
       throw Error(
         (here ? "The local server" : studio ? "MonstarX Studio" : "Ollama") +
@@ -229,6 +242,7 @@ class LocalVision {
         throw requestError(error);
       throw Error("Invalid local model response.");
     }
+    if (requestSignal.aborted) throw requestError();
     const choice = data?.choices?.[0];
     const message = studio ? choice?.message : data?.message;
     if (typeof message?.content !== "string")
@@ -297,7 +311,7 @@ class LocalVision {
                   instructions +
                   (this.here
                     ? taskRules
-                    : ' Reply with JSON only, {"answer":"short final answer","steps":[]} or {"answer":"","steps":[{"action":"scroll","dy":600}]}. ' +
+                    : ' Reply with JSON only, {"answer":"short final answer","steps":[]} or {"answer":"","steps":[{"action":"scroll","dy":600,"effect":"none"}]}. ' +
                       (studio
                         ? "Follow this schema: " + JSON.stringify(format(this))
                         : "")) +
@@ -310,7 +324,6 @@ class LocalVision {
       if (this.here && !target && !dialogue) {
         this.arm();
         this.status("Looking…");
-        await this.server();
         const { kind } = JSON.parse(
           await this.complete(
             [
@@ -385,9 +398,12 @@ class LocalVision {
               },
         );
         this.status("Thinking locally…");
+        const beforeAction = this.showStop?.();
         const content = await this.complete(messages, !!target, signal);
         if (signal.aborted) return;
         if (target) {
+          await beforeAction?.();
+          if (signal.aborted) return;
           await view.act(marker(content, target));
           if (!signal.aborted) this.done("Marked · " + target);
           return;
@@ -410,6 +426,8 @@ class LocalVision {
             throw Error("Missing local model response.");
           return this.answer(text, answer);
         }
+        await beforeAction?.();
+        if (signal.aborted) return;
         messages[messages.length - 1] = { role: "user", content: prompt };
         messages.push({ role: "assistant", content });
         let checked;
@@ -424,7 +442,7 @@ class LocalVision {
           if (
             rejected ||
             view.region ||
-            steps.some((s) => s?.action === "zoom")
+            steps.some((s) => s?.action === "zoom" || usesReference(s))
           )
             throw e;
           rejected = true;
@@ -436,12 +454,13 @@ class LocalVision {
         }
         // Compare full-screen coordinates, even when the model used a
         // close-up for one of the attempts. Never repeat an uncertain click.
-        if (this.here && last && repeats(last, checked))
+        const comparison = this.here && view.forComparison(checked);
+        if (this.here && last && repeats(last, comparison))
           return this.answer(
             text,
             "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.",
           );
-        last = checked;
+        last = comparison;
         const result = await view.act(checked);
         if (signal.aborted) return;
         acted = true;
@@ -464,6 +483,7 @@ class LocalVision {
     if (typeof frame !== "string" || !frame.startsWith("data:image/"))
       throw Error("Missing screen image.");
     this.status("Thinking locally…");
+    this.showStop?.();
     const answer = await this.complete(
       [
         {

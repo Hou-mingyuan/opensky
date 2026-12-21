@@ -293,6 +293,16 @@ app
           (await bar.webContents.capturePage()).toPNG(),
         );
     }
+    await require("./smoke-diagnostics")({
+      bar,
+      driver,
+      open,
+      row,
+      run,
+      check,
+      access,
+      sample: sample[0],
+    });
     // With ChatGPT, people choose whether it hears them. Other AIs only say so.
     const choice = row("Turn speech into text");
     await open("voice");
@@ -309,21 +319,94 @@ app
       );
     }
     // On a short display the page scrolls and the window never grows past it.
+    const reduced = await run(
+      'matchMedia("(prefers-reduced-motion: reduce)").matches',
+    );
+    if (process.argv.includes("--force-prefers-reduced-motion"))
+      assert(reduced, "The renderer must have Reduce Motion enabled");
+    console.log("Settings with Reduce Motion", reduced ? "on" : "off");
     const matchDisplay = screen.getDisplayMatching;
     const display = screen.getDisplayMatching(bar.getBounds());
+    let workHeight = 320;
     try {
       screen.getDisplayMatching = () => ({
         ...display,
-        workArea: { ...display.workArea, height: 320 },
+        workArea: { ...display.workArea, height: workHeight },
       });
       await open("main");
-      await run('$("settings").style.maxHeight = "296px"; fit()');
-      await check("innerWidth === 352 && innerHeight <= 297");
+      // Keep one simulated screen for the whole trip between displays.
+      // The renderer and the native window receive the resize separately.
+      await run(`
+        Object.defineProperty(screen, "availHeight", {
+          configurable: true, writable: true, value: ${workHeight}
+        });
+        screen.dispatchEvent(new Event("change"));
+      `);
+      await check("innerWidth === 352 && Math.abs(innerHeight - 296) <= 1");
+      await check(
+        '$("settings").offsetHeight === 254 && getComputedStyle($("sheet")).maxHeight === "254px"',
+      );
+      assert.deepEqual(
+        await run(`[1416, 876, 320].map(height => {
+          screen.availHeight = height;
+          setRoom();
+          return ["settings", "sheet"].map(id => getComputedStyle($(id)).maxHeight);
+        })`),
+        [
+          ["1350px", "1350px"],
+          ["810px", "810px"],
+          ["254px", "254px"],
+        ],
+      );
+      // Restoring a page can read layout before the next resize callback.
+      // Read immediately after drawing, in both directions.
+      assert.deepEqual(
+        await run(`(() => {
+          const sizes = () => [
+            $("command").offsetHeight, $("settings").offsetHeight,
+            getComputedStyle($("sheet")).maxHeight,
+          ];
+          draw1("More", "main", pages.more());
+          const more = sizes();
+          fit();
+          draw1(null, null, pages.main());
+          return [more, sizes()];
+        })()`),
+        [
+          [0, 296, "296px"],
+          [42, 254, "254px"],
+        ],
+      );
+      const layout = () =>
+        run(`(() => {
+          const view = $("settings");
+          return {
+            top: view.scrollTop,
+            height: view.offsetHeight,
+            content: view.scrollHeight,
+            command: $("command").offsetHeight,
+            bottom: view.lastElementChild.getBoundingClientRect().bottom
+              - view.getBoundingClientRect().bottom,
+          };
+        })()`);
       await run('$("settings").scrollTop = $("settings").scrollHeight');
       assert(await run('$("settings").scrollTop > 0'));
+      assert(
+        await run(
+          '$("settings").getBoundingClientRect().bottom <= innerHeight + 1',
+        ),
+        "The bottom of Settings must stay inside the short window",
+      );
       // Each Back step returns to the row that opened that page.
-      const top = await run('$("settings").scrollTop');
+      const before = await layout();
+      assert.equal(before.command, 42);
+      assert.equal(Math.round(before.top), before.content - before.height);
+      assert(before.bottom <= 0);
       await run(row("More") + ".click()");
+      assert.equal(await run('positions.get("main")'), before.top);
+      await check(
+        'getComputedStyle($("settings")).maxHeight === "296px" && $("command").offsetHeight === 0',
+      );
       await run(row("Instructions") + ".click()");
       await run('$("settings").querySelector(".head button").click()');
       assert(await run("document.activeElement === " + row("Instructions")));
@@ -331,10 +414,54 @@ app
         'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))',
       );
       assert(await run("document.activeElement === " + row("More")));
-      assert.equal(await run('$("settings").scrollTop'), top);
+      assert.deepEqual(
+        await layout(),
+        before,
+        "Back restores the same row and offset",
+      );
+      await run(
+        "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))",
+      );
+      assert.deepEqual(
+        await layout(),
+        before,
+        "The row stays in place after paint",
+      );
+
+      // On a shorter display the saved position can't hide the focused row.
+      await run(row("More") + ".click()");
+      workHeight = 260;
+      await run(`
+        screen.availHeight = ${workHeight};
+        screen.dispatchEvent(new Event("change"));
+      `);
+      await check(
+        'screen.availHeight === 260 && page === "more" && $("settings").offsetHeight === 236 && Math.abs(innerHeight - 236) <= 1',
+      );
+      await run('$("settings").querySelector(".head button").click()');
+      assert(await run("document.activeElement === " + row("More")));
+      const shorter = await layout();
+      assert.equal(shorter.height, 194);
+      assert.equal(shorter.command, 42);
+      assert(shorter.top > before.top && shorter.bottom <= 0);
+      // Back can grow the page before the native window has caught up.
+      await run(row("More") + ".click()");
+      workHeight = 320;
+      assert.deepEqual(
+        await run(`
+          screen.availHeight = ${workHeight};
+          $("settings").querySelector(".head button").click();
+          [$("command").getBoundingClientRect().top, $("settings").offsetHeight];
+        `),
+        [0, 254],
+      );
+      await check("Math.abs(innerHeight - 296) <= 1");
+      assert.deepEqual(await layout(), before);
     } finally {
       screen.getDisplayMatching = matchDisplay;
-      await run("setRoom(); fit()");
+      await run(
+        'delete screen.availHeight; screen.dispatchEvent(new Event("change"))',
+      );
     }
     console.log("Every settings page fits the bar and names its buttons");
 
@@ -500,7 +627,14 @@ app
       const originalFetch = global.fetch;
       const answers = [];
       const sent = [];
+      let lists = 0;
       global.fetch = (url, init) => {
+        if (url === "http://localhost:1234/v1/models") {
+          lists++;
+          return Promise.resolve(
+            Response.json({ data: [{ id: "first-vl" }, { id: "chosen-vl" }] }),
+          );
+        }
         sent.push([init.headers.Authorization, JSON.parse(init.body).model]);
         return new Promise((resolve) =>
           answers.push((choice) =>
@@ -522,21 +656,30 @@ app
         );
       const button = () => setup('$("next").textContent');
       const tag = () => setup('view.querySelector(".tag").textContent');
-      try {
+      const openServer = async () => {
         await open("switch");
         await run(row("Your own server") + ".click()");
         await until(() => setupWindow()?.isVisible(), "setup for a server");
         await until(() => setup('step === "server"'), "the server screen");
+      };
+      try {
+        await openServer();
         await type(0, "https://gateway.example.com/v1");
         await type(2, "my-vision-model");
         await type(1, "synthetic-old");
-        await setup('$("next").click()');
+        assert.equal(await setup('$("next").disabled'), false);
+        const oldTest = setup('$("next").onclick()');
         await until(() => answers.length === 1, "the first test");
         await type(1, "synthetic-new");
         answers[0](says("Red, blue"));
-        await wait(150);
+        await oldTest;
         assert.equal(await button(), "Connect");
         assert.equal(await tag(), "");
+        assert.equal(await setup('$("next").disabled'), false);
+        assert.equal(
+          await setup('view.querySelectorAll(".field")[2].value'),
+          "my-vision-model",
+        );
         // An answer that was cut off is not a pass either.
         await setup('$("next").click()');
         await until(() => answers.length === 2, "the second test");
@@ -561,9 +704,88 @@ app
         await type(1, "synthetic-last");
         assert.equal(await button(), "Connect");
         assert.equal(await tag(), "");
+        // Browsing local weights must not load them into the server.
+        await type(0, "http://localhost:1234/v1");
+        await type(1, "synthetic-local");
+        await setup('$("next").click()');
+        await until(
+          async () => answers.length > 3 || (await button()) === "Continue",
+          "a local list",
+        );
+        assert.equal(lists, 1);
+        assert.equal(answers.length, 3);
+        const choose = (i) =>
+          setup('view.querySelectorAll(".md")[' + i + "].click()");
+        await choose(1);
+        const oldChoice = setup('$("next").onclick()');
+        await until(() => answers.length === 4, "test the selection");
+        assert.deepEqual(sent[3], ["Bearer synthetic-local", "chosen-vl"]);
+        await choose(0);
+        answers[3](says("Red, blue"));
+        await oldChoice;
+        assert.equal((await prefs()).provider, "gemini");
+        await setup('$("next").click()');
+        await until(() => answers.length === 5, "test the replacement");
+        assert.deepEqual(sent[4], ["Bearer synthetic-local", "first-vl"]);
+        answers[4](says("No idea"));
+        await until(
+          () => setup('view.querySelector(".md")?.disabled'),
+          "disable a failed model",
+        );
+        assert.equal((await prefs()).provider, "gemini");
+        await choose(1);
+        const oldAddress = setup('$("next").onclick()');
+        await until(() => answers.length === 6, "check before saving");
+        await type(0, "http://localhost:4567/v1");
+        answers[5](says("Red, blue"));
+        await oldAddress;
+        assert.equal(await button(), "Connect");
+        assert.equal(await tag(), "");
         setupWindow().close();
         await until(() => !setupWindow(), "setup to close");
         assert.equal((await prefs()).provider, "gemini");
+
+        await openServer();
+        await type(0, "http://localhost:1234/v1");
+        await type(1, "synthetic-local");
+        await setup('$("next").click()');
+        await until(
+          async () => (await button()) === "Continue",
+          "a fresh list",
+        );
+        await choose(1);
+        await setup('$("next").click()');
+        await until(() => answers.length === 7, "check the chosen model");
+        answers[6](says("Red, blue"));
+        await until(() => !setupWindow(), "save the local connection");
+        await check(
+          'prefs.provider === "custom" && prefs.model === "chosen-vl"',
+        );
+        assert.deepEqual(sent[6], ["Bearer synthetic-local", "chosen-vl"]);
+        assert.equal(lists, 2);
+        assert.equal(answers.length, 7);
+
+        // Settings reuses the saved address and key. Searching is free too.
+        await open("models");
+        await check('$("settings").querySelectorAll(".md").length === 2');
+        const search = (query) =>
+          run(
+            `{const f=$("settings").querySelector(".find");f.value=${JSON.stringify(query)};f.oninput()}0`,
+          );
+        await search("missing");
+        await check(
+          '$("settings").innerText.includes("Nothing found. Try another name.")',
+        );
+        await search("first-vl");
+        assert.equal(lists, 3);
+        assert.equal(answers.length, 7);
+        await run('$("settings").querySelector(".md").click()');
+        await until(() => answers.length === 8, "check the Settings choice");
+        assert.deepEqual(sent[7], ["Bearer synthetic-local", "first-vl"]);
+        assert.equal((await prefs()).model, "chosen-vl");
+        answers[7](says("Red, blue"));
+        await check('page === "ai" && prefs.model === "first-vl"');
+        await run("closeSettings()");
       } finally {
         global.fetch = originalFetch;
       }
@@ -773,6 +995,27 @@ app
         return inside && visible;
       })`),
     );
+    // Freeze Chromium's animations at their first frame. Check the actual
+    // position, even when the pointer is still transparent.
+    const starts = await overlay.webContents.executeJavaScript(`(() => {
+      return [false, true].map(slow => {
+        document.body.replaceChildren();
+        movePointer({ x: 700, y: 600, slow });
+        const pointer = document.querySelector(".pointer");
+        for (const animation of pointer.getAnimations()) {
+          animation.pause();
+          animation.currentTime = 0;
+        }
+        const { e, f } = new DOMMatrix(getComputedStyle(pointer).transform);
+        pointer.remove();
+        return [e - innerWidth * 0.7, f - innerHeight * 0.6];
+      });
+    })()`);
+    for (const offset of starts)
+      assert(
+        Math.hypot(...offset) < 74,
+        "Pointer started too far from its target: " + offset,
+      );
     // Opensky's own pointer: one at a time, with its tip on the exact place.
     overlay.webContents.send("mark", { action: "pointer", x: 100, y: 100 });
     overlay.webContents.send("mark", { action: "pointer", x: 500, y: 400 });
@@ -788,6 +1031,10 @@ app
     assert.equal(tip[0], 1);
     assert(Math.hypot(tip[1], tip[2]) < 4, "The tip is off by " + tip.slice(1));
     overlay.webContents.send("clear");
+    if (process.platform === "win32")
+      await require("./check-overlay-pixels").checkOverlayPixels(
+        overlay.webContents,
+      );
     // Level and upright lines are thinner than their stroke. Don't clip them.
     const line = { action: "line", x: 300, y: 300 };
     overlay.webContents.send("mark", { ...line, w: 400, h: 1 });
@@ -913,6 +1160,16 @@ app
       'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); document.onkeydown(new KeyboardEvent("keydown", { key: "Escape" }))',
     );
     await until(() => !bar.isVisible(), "Esc to close the reply, then hide");
+    secondLaunch([], false);
+    await check('$("sheet").hidden && innerHeight === 42');
+    await run('finish({ kind: "reply", text: "Over budget. ".repeat(200) })');
+    await check(`${reply}.scrollHeight > ${reply}.clientHeight`);
+    await run(`${reply}.scrollTop = ${reply}.scrollHeight`);
+    await check(
+      `${reply}.scrollTop > 0 && $("close-reply").offsetWidth >= 30 && $("stop").hidden`,
+    );
+    await run('$("close-reply").click()');
+    await until(() => !bar.isVisible(), "Close to hide the reply and bar");
     secondLaunch([], false);
     await check(
       '$("sheet").hidden && innerWidth === 240 && innerHeight === 42',
@@ -1455,6 +1712,12 @@ app
       await check(
         "panel.scrollWidth <= panel.clientWidth && !/Your AI|Ask before/.test(panel.innerText)",
       );
+      if (language === "zh-Hant") {
+        await run('openSettings("commands")');
+        await check(
+          'panel.innerText.includes("錄影秒數") && panel.scrollWidth <= panel.clientWidth',
+        );
+      }
       await run("closeSettings()");
     }
     console.log("Korean and Chinese bar and settings passed");

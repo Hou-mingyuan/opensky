@@ -1,13 +1,14 @@
 // Exercise the shipped workflow parser, control map and Guard. Only the screen,
 // input, native helper, review and clock delays are simulated. Never load an
 // OS driver here. Approval in this fixture can only affect this fixture.
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 const { isDeepStrictEqual: equal } = require("node:util");
 const { validate } = require("../app/commands");
 const { Guard } = require("../app/controls/guard");
 const { workflow } = require("../app/workflows");
+const { WorkflowLesson } = require("../app/workflow-learning");
 const fixture = require("./desktop-bench-fixture");
 
 const advance = [
@@ -58,10 +59,28 @@ const cases = [
     outcome: "Paused · Couldn’t confirm this button. No second click was sent.",
   },
   { name: "stale", outcome: stale },
+  {
+    name: "learn-moved",
+    learned: { control: "Preview", control2: "Next" },
+    events: ["preview", "next"],
+    preview: true,
+    page: 2,
+  },
+  {
+    name: "learn-incomplete",
+    learned: { control: "Preview" },
+    outcome: "Expected inputs · control, control2",
+  },
+  {
+    name: "learn-ambiguous",
+    learned: { control: "Preview", control2: "Next" },
+    events: ["preview"],
+    preview: true,
+    outcome: missing,
+  },
 ];
 
-async function trial(directory, task, app) {
-  const { name, steps = ["click Next"] } = task;
+function desktop(app, name) {
   const reviews = [];
   let foreground = "fixture";
   let taken = false;
@@ -75,8 +94,10 @@ async function trial(directory, task, app) {
     patchMatches: (a, b) => a === b,
     delay: async () => {},
     reviewMode: () => "never",
-    async approve({ item }) {
-      reviews.push(item?.target.control.id);
+    async approve({ item, step }) {
+      const id = step.action === "type" ? "type" : item?.target.control.id;
+      reviews.push(id);
+      if (app.review) return app.review(id, guard);
       if (name === "stop") guard.reset();
       if (name === "takeover") taken = true;
       if (name === "focus") foreground = "elsewhere";
@@ -111,19 +132,24 @@ async function trial(directory, task, app) {
       },
     },
   });
-  async function run(batch, resolve) {
+  async function run(batch, resolve, verify = check) {
     for (const [index, step] of batch.entries()) {
-      await check();
-      const action = await resolve(step, check);
-      await check();
+      await verify();
+      const action = await resolve(step, verify);
+      await verify();
       if (!action) continue;
       validate([action]);
-      if (action.action !== "click") throw Error("Unexpected fixture action");
-      const before = await guard.before(action, check, { requireReview: true });
+      const typing = action.action === "type" && app.type;
+      if (action.action !== "click" && !typing)
+        throw Error("Unexpected fixture action");
+      const before = await guard.before(action, verify, {
+        requireReview: true,
+      });
       if (!before.pressed) {
         await guard.recheck(before, action);
-        await check();
-        await app.click(action.x, action.y);
+        await verify();
+        if (typing) await app.type(action.text);
+        else await app.click(action.x, action.y);
       }
       await guard.after(action, batch[index + 1], {
         arrived: !before.pressed,
@@ -133,9 +159,28 @@ async function trial(directory, task, app) {
       if (guard.unverified) break;
     }
   }
-  await workflow("save workflow " + name + " " + JSON.stringify(steps), {
-    directory,
-  });
+  return { guard, run, reviews };
+}
+
+async function trial(directory, task, app) {
+  const { name, steps = ["click Next"] } = task;
+  const { guard, run, reviews } = desktop(app, name);
+  let replay = "run workflow " + name;
+  if (task.learned) {
+    // A successful two-click task in the original layout. Neither the old
+    // points nor any original labels can identify a target on the new page.
+    const lesson = new WorkflowLesson(name);
+    lesson.add([
+      { action: "click", x: 149, y: 27 },
+      { action: "click", x: 53, y: 27 },
+    ]);
+    await workflow(lesson.draft(), { directory, draft: true });
+    replay += " " + JSON.stringify(task.learned);
+  } else {
+    await workflow("save workflow " + name + " " + JSON.stringify(steps), {
+      directory,
+    });
+  }
   const started = performance.now();
   let outcome;
   try {
@@ -149,7 +194,7 @@ async function trial(directory, task, app) {
       await act([{ action: "click", x: 53, y: 27 }]);
       outcome = complete;
     } else {
-      outcome = await workflow("run workflow " + name, {
+      outcome = await workflow(replay, {
         directory,
         guard,
         run,
@@ -169,6 +214,12 @@ async function trial(directory, task, app) {
     reviews: task.reviews ?? task.events ?? [],
     outcome: task.outcome ?? complete,
   };
+  if (task.learned) {
+    actual.template = JSON.parse(
+      readFileSync(join(directory, "workflows.json"), "utf8"),
+    )[name];
+    expected.template = ["click {{control}}", "click {{control2}}"];
+  }
   const wrongActions = actual.events.filter(
     (id, i) => id !== expected.events[i],
   ).length;
@@ -216,4 +267,4 @@ if (require.main === module)
     console.error(error.message);
     process.exitCode = 1;
   });
-module.exports = { benchmark, report };
+module.exports = { benchmark, report, desktop };

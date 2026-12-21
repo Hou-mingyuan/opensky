@@ -21,7 +21,11 @@ function loadBar(options = {}) {
       textContent: "",
       children,
       dataset: {},
-      style: {},
+      style: {
+        setProperty(name, value) {
+          this[name] = value;
+        },
+      },
       offsetHeight: 42,
       offsetWidth: 80,
       scrollTop: 0,
@@ -76,7 +80,7 @@ function loadBar(options = {}) {
       querySelector: () => null,
       createElement: (tag) => element(tag),
     },
-    screen: { availHeight: 900 },
+    screen: options.screen || { availHeight: 900 },
     getComputedStyle: () => ({ font: "14px sans-serif" }),
     setTimeout,
     clearTimeout,
@@ -137,6 +141,10 @@ function loadBar(options = {}) {
   };
   const source = fs.readFileSync(path.join(__dirname, "../app/bar.js"), "utf8");
   vm.runInNewContext(source, sandbox, { filename: "bar.js" });
+  if (options.platform) {
+    sandbox.platform = options.platform;
+    vm.runInContext("prefs = { platform }", sandbox);
+  }
   const text = (node) =>
     typeof node === "string"
       ? node
@@ -154,6 +162,170 @@ function loadBar(options = {}) {
     submit: () => get("command").onsubmit({ preventDefault() {} }),
   };
 }
+
+test("one click dismisses a completed reply and leaves the next question usable", async () => {
+  const { ui, get, text, sent, submit } = loadBar();
+  await ui("end", { kind: "reply", text: "Over budget." });
+  const close = get("close-reply");
+  assert.equal(close.hidden, false);
+  assert.equal(close.getAttribute("aria-label"), "Close");
+  assert.equal(get("stop").hidden, true);
+  close.onclick();
+  assert.equal(get("sheet").hidden, true);
+  assert.equal(text("sheet"), "");
+  assert.equal(close.hidden, true);
+  assert.deepEqual(sent, [["hide"]]);
+  await ui("opened");
+  get("prompt").value = "What was the total?";
+  await submit();
+  assert.deepEqual(sent, [["hide"], ["command", "What was the total?"]]);
+});
+
+test("reply dismissal never replaces Stop or acts on a newer sheet", async () => {
+  const { ui, get, sent } = loadBar();
+  const close = get("close-reply");
+  await ui("busy", true);
+  await ui("answering", "Over");
+  assert.equal(close.hidden, true);
+  await ui("end", { kind: "reply", text: "Over budget." });
+  assert.equal(close.hidden, true);
+  assert.equal(get("stop").hidden, false);
+  await ui("busy", false);
+  assert.equal(close.hidden, false);
+  await ui("review", true);
+  assert.equal(close.hidden, true);
+  assert.equal(get("stop").hidden, false);
+  close.onclick();
+  assert.deepEqual(sent, []);
+});
+
+test("long pages follow the available height even while already open", async () => {
+  const screen = Object.assign(new EventTarget(), { availHeight: 1416 });
+  const { get, ui } = loadBar({ screen });
+  // The renderer smoke test checks how CSS divides this space between the
+  // command and each page, including Back before a resize callback.
+  const room = () => get("bar").style["--room"];
+  assert.equal(room(), "1392px");
+  // A window can move before its next page opens, without a change event.
+  screen.availHeight = 876;
+  await ui("reset");
+  assert.equal(room(), "852px");
+  get("settings").hidden = false;
+  screen.availHeight = 320;
+  screen.dispatchEvent(new Event("change"));
+  assert.equal(room(), "296px");
+  get("bar").classList.toggle("paged", true);
+  screen.availHeight = 260;
+  screen.dispatchEvent(new Event("change"));
+  assert.equal(room(), "236px");
+  get("bar").classList.toggle("paged", false);
+  screen.availHeight = 120;
+  screen.dispatchEvent(new Event("change"));
+  assert.equal(room(), "160px");
+  screen.availHeight = 1416;
+  get("bar").classList.toggle("paged", true);
+  screen.dispatchEvent(new Event("change"));
+  assert.equal(room(), "1392px");
+});
+
+test("workflow review stays editable until the user submits or discards", async () => {
+  const { active, get, key, processors, sent, submit, ui } = loadBar();
+  const prompt = get("prompt");
+  await ui("lesson", { count: 0 });
+  assert.match(prompt.placeholder, /Learning · 0\/8/);
+  assert.equal(get("stop").hidden, false);
+  assert.equal(get("go").hidden, true);
+  await submit();
+  await ui("listen");
+  assert.equal(processors.length, 0);
+  prompt.value = "scroll down";
+  await submit();
+  assert.equal(prompt.value, "");
+  await ui("lesson", { count: 1 });
+  assert.match(prompt.placeholder, /Learning · 1\/8/);
+  const draft = 'save workflow travel ["scroll down 600"]';
+  await ui("end", { kind: "reply", text: "Review the steps" });
+  await ui("lesson", { editor: 2, draft });
+  assert.equal(active(), prompt);
+  assert.equal(prompt.value, draft);
+  assert.equal(get("go").title, "Send");
+  assert.equal(get("stop").hidden, false);
+  let prevented = false;
+  key({
+    key: "Enter",
+    target: prompt,
+    repeat: true,
+    preventDefault: () => (prevented = true),
+  });
+  assert(prevented);
+  assert.deepEqual(sent, [["command", "scroll down"]]);
+  prompt.value = "x";
+  prompt.oninput();
+  await submit();
+  assert.deepEqual(sent, [
+    ["command", "scroll down"],
+    ["command", "x", 2],
+  ]);
+  await ui("end", { kind: "reply", text: "Check your steps" });
+  assert.equal(prompt.value, "x");
+  key({ key: "Escape" });
+  assert.deepEqual(sent.at(-1), ["stop"]);
+  await ui("lesson", null);
+  assert.equal(prompt.value, "");
+  assert.equal(get("sheet").hidden, true);
+  assert.equal(get("stop").hidden, true);
+  assert.equal(get("go").title, "Start listening");
+  assert.equal(processors.length, 0);
+});
+
+for (const [id, name] of [
+  ["prompt", "the prompt"],
+  ["go", "the Send button"],
+])
+  test(`holding Enter on ${name} submits once and leaves voice alone`, async (t) => {
+    const { get, key, submit, sent, processors, ui } = loadBar();
+    t.after(() => ui("reset"));
+    const target = get(id);
+    const enter = async (repeat) => {
+      let prevented = false;
+      key({
+        target,
+        key: "Enter",
+        repeat,
+        preventDefault: () => (prevented = true),
+      });
+      if (!prevented) await submit();
+    };
+    get("prompt").value = "scroll down";
+    get("prompt").oninput();
+    assert.equal(get("go").title, "Send");
+    await enter(false);
+    assert.equal(get("go").title, "Start listening");
+    await enter(true);
+    assert.deepEqual(sent, [["command", "scroll down"]]);
+    assert.equal(processors.length, 0);
+
+    // A fresh Enter on the empty prompt starts listening. Holding it
+    // should not immediately stop listening again.
+    await enter(false);
+    await enter(true);
+    assert.equal(processors.length, 1);
+    assert.deepEqual(sent, [["command", "scroll down"]]);
+    await enter(false);
+    assert.deepEqual(sent.at(-1), ["stop"]);
+  });
+
+test("Enter repeat handling leaves composition, editing and Stop alone", () => {
+  const { key, get } = loadBar();
+  for (const event of [
+    { target: get("prompt"), key: "Enter", isComposing: true },
+    { target: get("prompt"), key: "ArrowDown" },
+    { target: get("stop"), key: "Enter" },
+    { target: get("carry"), key: "Enter" },
+    { target: get("gear"), key: "Enter" },
+  ])
+    key({ ...event, repeat: true, preventDefault: assert.fail });
+});
 
 test("practice is announced and reachable by Tab without submitting a command", async () => {
   const { ui, get, sent, key, text, active } = loadBar();
@@ -633,6 +805,32 @@ test("late playback cannot use or close a replacement screen", async () => {
   }
 });
 
+test("a Windows capture failure suggests a setting without retrying or showing driver details", async () => {
+  const guidance =
+    "Opensky couldn’t see the screen. Check screen capture in Windows Settings.";
+  const generic = "Opensky couldn’t see the screen.";
+  for (const [platform, name, message] of [
+    ["win32", "NotReadableError", guidance],
+    ["win32", "NotAllowedError", generic],
+    ["darwin", "NotReadableError", generic],
+    ["linux", "NotReadableError", generic],
+  ]) {
+    let opens = 0;
+    const { ui, sent } = loadBar({
+      platform,
+      async getDisplayMedia() {
+        opens++;
+        throw new DOMException("Private driver details", name);
+      },
+    });
+    await ui("media", { id: 1, kind: "frame" });
+    assert.equal(opens, 1);
+    assert.deepEqual(sent, [["result", 1, null, message]]);
+  }
+  for (const locale of ["ko", "zh-Hans", "zh-Hant"])
+    assert.notEqual(translate(locale, guidance), guidance);
+});
+
 test("failed opens and playback release their own tracks before a retry", async () => {
   const failed = screenStream("failed");
   const next = screenStream("next");
@@ -793,4 +991,23 @@ test("the bar takes a new request after someone took over", async () => {
   heard.key({ key: "h", target: {}, preventDefault() {} });
   assert.equal(heard.get("prompt").value, "h");
   assert.deepEqual(heard.sent, [["stop"]]);
+});
+
+test("one-window requests discard a screen track or an unidentifiable stream before drawing", async () => {
+  for (const kind of ["window", "monitor", "browser", undefined]) {
+    const stream = screenStream("private pixels");
+    if (kind) stream.track.getSettings = () => ({ displaySurface: kind });
+    const { ui, sent } = loadBar({ getDisplayMedia: async () => stream });
+    await ui("media", { id: 12, kind: "frame", windowOnly: true });
+    if (kind === "window") {
+      assert.deepEqual(sent, [["result", 12, "private pixels"]]);
+      assert.equal(stream.track.stops, 0);
+    } else {
+      assert.equal(sent[0][2], null);
+      assert.match(sent[0][3], /use this window/);
+      assert.equal(stream.track.stops, 1);
+    }
+    await ui("reset");
+    assert.equal(stream.track.stops, 1);
+  }
 });

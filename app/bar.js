@@ -1,13 +1,16 @@
 const $ = (id) => document.getElementById(id);
 const input = $("prompt");
 const panel = $("bar");
+const closeReply = $("close-reply");
 let practice = "";
 const lastBarButton = () => ($("go").hidden ? $("gear") : $("go"));
 const wave = new Wave($("wave"));
+closeReply.append(draw("close"));
 $("go").append(draw("mic"));
 $("stop").append(draw("stop"));
 
 let prefs,
+  lesson,
   // What the bar is doing. Only the main process changes it, except for a
   // voice session that is starting here.
   mode = "idle",
@@ -57,6 +60,7 @@ function resize(width, height) {
   sky.send("resize", width, height);
 }
 function fit() {
+  setRoom();
   const width = wantedWidth();
   panel.style.width = width + "px";
   const height = panel.offsetHeight;
@@ -66,13 +70,14 @@ function fit() {
   shrink = setTimeout(() => resize(width, panel.offsetHeight || height), 430);
 }
 new ResizeObserver(fit).observe(panel);
-// Long pages scroll inside the sheet, so the bar stays in reach.
+// Moving to a shorter display can leave the panel itself unchanged. Fit
+// open pages on a screen change and read the work area when opening one.
 function setRoom() {
   const room = Math.max(160, (screen.availHeight || 800) - 24);
-  $("settings").style.maxHeight = room + "px";
-  $("sheet").style.maxHeight = room - 42 + "px";
+  panel.style.setProperty("--room", room + "px");
 }
 setRoom();
+screen.addEventListener?.("change", fit);
 
 function announce(text) {
   if ($("live").textContent !== text) $("live").textContent = text;
@@ -80,7 +85,8 @@ function announce(text) {
 function refresh() {
   const typed = !!input.value.trim();
   const idle = mode === "idle";
-  const running = voice || busy || ["listening", "working"].includes(mode);
+  const running =
+    voice || busy || ["listening", "working", "waiting"].includes(mode);
   const recording = mode === "recording";
   panel.classList.toggle(
     "wide",
@@ -89,10 +95,17 @@ function refresh() {
   panel.classList.toggle("listening", mode === "listening");
   panel.classList.toggle("heard", mode === "listening" && !!said);
   input.hidden = !idle;
-  input.placeholder =
-    !$("sheet").hidden && $("sheet").dataset.kind === "reply"
+  const hasReply = !$("sheet").hidden && $("sheet").dataset.kind === "reply";
+  input.placeholder = lesson
+    ? lesson.editor
+      ? tr("Edit workflow…")
+      : tr("Learning · {count}/8", { count: lesson.count })
+    : hasReply
       ? tr("Ask a follow-up…")
-      : hint || tr("Ask Opensky…");
+      : hint || (prefs?.oneWindow ? tr("One window only") : tr("Ask Opensky…"));
+  closeReply.hidden = !!lesson || !hasReply || !idle || running;
+  closeReply.title = tr("Close");
+  closeReply.setAttribute("aria-label", closeReply.title);
   $("words").hidden = idle || (mode === "listening" && !said);
   $("words").textContent = said;
   $("rec").hidden = !recording;
@@ -105,9 +118,10 @@ function refresh() {
   $("carry").hidden = mode !== "paused";
   $("mark").hidden = !["working", "done"].includes(mode);
   $("mark").className = "st " + (mode === "done" ? "ok" : "go");
-  $("stop").hidden = !(running || recording);
+  $("stop").hidden = !(running || recording || lesson);
   // Typing works without a microphone. The button then sends what's written.
-  const voiceOff = prefs?.wayland || prefs?.voice === false;
+  const voiceOff =
+    !!lesson || prefs?.oneWindow || prefs?.wayland || prefs?.voice === false;
   $("go").hidden =
     running || recording || ["paused", "done"].includes(mode)
       ? true
@@ -259,7 +273,8 @@ let offered,
 function offer(data = offered) {
   offered = data;
   if (!data || !settled) return;
-  if (voice || busy || starting !== undefined || mode !== "idle") return;
+  if (lesson || voice || busy || starting !== undefined || mode !== "idle")
+    return;
   if (!$("settings").hidden || !$("sheet").hidden || input.value.trim()) return;
   offered = undefined;
   notice(data);
@@ -308,7 +323,7 @@ panel.onmouseleave = () => {
 };
 input.oninput = () => {
   refresh();
-  if (!prefs?.wayland && input.value.length === 1) sky.send("warm");
+  if (!lesson && !prefs?.wayland && input.value.length === 1) sky.send("warm");
 };
 $("gear").onfocus = () => {
   over = true;
@@ -409,10 +424,14 @@ $("command").onsubmit = async (e) => {
   if (input.value.trim()) {
     clearTimeout(startErrorTimer);
     closeSheet();
-    sky.send("command", input.value);
-    input.value = "";
+    // Keep a rejected edit in place. Only the main process can end review.
+    if (lesson?.editor) sky.send("command", input.value, lesson.editor);
+    else {
+      sky.send("command", input.value);
+      input.value = "";
+    }
     refresh();
-  } else if (prefs?.wayland || prefs?.voice === false) return;
+  } else if (lesson || prefs?.wayland || prefs?.voice === false) return;
   else if (voice) sky.send("stop");
   else await beginVoice();
 };
@@ -423,7 +442,7 @@ let starting;
 // request may replace that error.
 let startErrorTimer;
 async function beginVoice(automatic = false, trialId) {
-  if (starting === version) return;
+  if (lesson || starting === version) return;
   clearTimeout(startErrorTimer);
   if ($("sheet").dataset.kind === "offer") closeSheet();
   const requested = (starting = version);
@@ -447,7 +466,14 @@ let opened = false,
 async function listenOnOpen() {
   if (!opened || !settled) return;
   opened = false;
-  if (!prefs.onboarded || !prefs.configured || !prefs.autoListen) return;
+  if (
+    lesson ||
+    prefs.oneWindow ||
+    !prefs.onboarded ||
+    !prefs.configured ||
+    !prefs.autoListen
+  )
+    return;
   if (!["ready", "test"].includes(prefs.permissions.mic)) return;
   if (voice || busy || mode !== "idle" || input.value) return;
   if (!$("settings").hidden || !$("sheet").hidden) return;
@@ -471,10 +497,24 @@ function typeInstead(e) {
   refresh();
   input.focus();
 }
+closeReply.onclick = () => {
+  if (closeReply.hidden || $("sheet").dataset.kind !== "reply") return;
+  closeSheet();
+  refresh();
+  sky.send("hide");
+};
 $("stop").onclick = () => sky.send("stop");
 $("carry").onclick = () => sky.send("next", "carry");
 document.onkeydown = (e) => {
   if (e.isComposing) return;
+  // Sending clears the prompt and turns Send into the microphone button.
+  // A held Enter on either control must not toggle voice.
+  if (
+    e.key === "Enter" &&
+    e.repeat &&
+    (e.target === input || e.target === $("go"))
+  )
+    return e.preventDefault();
   // The practice buttons are in a separate window. Cross over only at
   // the ends of the idle bar, leaving the usual Tab order intact inside it.
   if (
@@ -495,6 +535,7 @@ document.onkeydown = (e) => {
   }
   if (e.key !== "Escape") return typeInstead(e);
   if (!$("settings").hidden) settingsBack();
+  else if (lesson) sky.send("stop");
   else if (!$("sheet").hidden) {
     const { kind } = $("sheet").dataset;
     if (kind === "notice" && updateRequest === undefined)
@@ -513,7 +554,13 @@ function capture() {
     const s = await navigator.mediaDevices
       .getDisplayMedia({ video: { frameRate: 24 }, audio: false })
       .catch((cause) => {
-        throw Error("Opensky couldn’t see the screen.", { cause });
+        // The source can fail even when Windows already allows sharing.
+        throw Error(
+          prefs?.platform === "win32" && cause?.name === "NotReadableError"
+            ? "Opensky couldn’t see the screen. Check screen capture in Windows Settings."
+            : "Opensky couldn’t see the screen.",
+          { cause },
+        );
       });
     if (v !== displayVersion) {
       s.getTracks().forEach((t) => t.stop());
@@ -535,7 +582,7 @@ function capture() {
   return opening;
 }
 const frameCanvas = document.createElement("canvas");
-async function media(kind, arg, fresh = false) {
+async function media(kind, arg, fresh = false, windowOnly = false) {
   if (fresh) {
     // Bind every GNOME recording to a new verified source. Leave the voice
     // session and any newer recording alone on failure or cancellation.
@@ -550,6 +597,15 @@ async function media(kind, arg, fresh = false) {
   const current = displayVersion;
   await capture();
   if (current !== displayVersion) throw Error("Cancelled");
+  if (
+    windowOnly &&
+    display.getVideoTracks()[0]?.getSettings?.().displaySurface !== "window"
+  ) {
+    releaseDisplay();
+    throw Error(
+      "Focus the window, open the bar with your shortcut and type “use this window”.",
+    );
+  }
   if (kind === "record") {
     const parts = [];
     const blob = await new Promise((resolve, reject) => {
@@ -641,6 +697,18 @@ sky.on("ui", async (name, data) => {
       input.value = data;
       refresh();
       break;
+    case "lesson":
+      if (!data) {
+        if (lesson?.editor) input.value = "";
+        if ($("sheet").dataset.kind === "reply") closeSheet();
+      }
+      lesson = data;
+      if (lesson?.editor) {
+        input.value = lesson.draft;
+        input.focus();
+      }
+      refresh();
+      break;
     case "listen":
       if (!voice) beginVoice(false, data);
       // Carry on can arrive before the first transcript, with the mic still on.
@@ -719,7 +787,7 @@ sky.on("ui", async (name, data) => {
         sky.send(
           "result",
           data.id,
-          await media(data.kind, data.arg, data.fresh),
+          await media(data.kind, data.arg, data.fresh, data.windowOnly),
         );
       } catch (e) {
         sky.send("result", data.id, null, e.message);

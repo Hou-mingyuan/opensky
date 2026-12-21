@@ -76,7 +76,7 @@ test("only named, in-bounds controls are eligible and native identities stay pri
   assert.equal(list.length, 1);
   assert.equal(hit(list, 500, 500).target.control, button);
   assert.equal(hit([...list, ...list], 500, 500), null);
-  assert.match(hints(list), /\["button","Search",500,500\]/);
+  assert.match(hints(list), /\["button","Search",500,500,"c[0-9a-f]{12}-1"\]/);
   assert.doesNotMatch(hints(list), /private-window|local-only-id|example/);
   for (const s of [
     "user@test.org",
@@ -234,6 +234,39 @@ test("centered navigation buttons require approval before native activation", as
     assert.deepEqual(events, ["ask"]);
   }
 });
+test("a different window during approval blocks native input even if the pointer stays still", async () => {
+  for (const detected of [true, false]) {
+    let window = "editor";
+    let reads = 0;
+    const { guard, events } = setup({
+      snapshot: () => ({
+        window,
+        controls: window === "editor" ? [button] : [],
+      }),
+      allow() {
+        window = "dialog";
+        return true;
+      },
+    });
+    guard.read = async () => {
+      reads++;
+      return window;
+    };
+    await guard.observe("editor");
+    await assert.rejects(
+      guard.before(click, async (reviewed) => {
+        if (reviewed && detected && window !== "editor")
+          throw Error("Paused · You took control");
+      }),
+      detected ? /You took control/ : /target changed/,
+    );
+    assert.deepEqual(events, ["ask"]);
+    // A takeover stops immediately. Otherwise the four allowed reads give
+    // a closing approval panel time to disappear, without retrying input.
+    assert.equal(reads, detected ? 0 : 4);
+  }
+});
+
 test("an approval applies once to the original target and cannot come from model text", async () => {
   const { guard, events } = setup({
     snapshot: () => view({ ...button, name: "Send" }),
@@ -558,7 +591,7 @@ test("control state stays local, even when sharing labels, and a late helper can
   });
   guard.access.focus = async () => ({ window: "private-window" });
   const shared = await guard.observe("before", true);
-  assert.match(shared, /\["checkbox","Search",500,500\]/);
+  assert.match(shared, /\["checkbox","Search",500,500,"c[0-9a-f]{12}-1"\]/);
   assert.doesNotMatch(shared, /state|true|false|local-only-id/);
   const before = await guard.before(click, noop);
   await assert.rejects(guard.recheck(before, click), /target changed/);
@@ -855,6 +888,18 @@ test("unrelated motion cannot confirm a click or unlock dependent input", async 
   guard.reset();
   assert.equal(guard.unverifiedClick, false);
 });
+test("a blinking caret cannot confirm a final click", async () => {
+  const { guard } = setup({ screen: ["caret on", "caret on"] });
+  guard.patchMatches = (a, b) => a.startsWith("caret") && b.startsWith("caret");
+  await guard.observe("caret off");
+  await guard.after(click, false, { arrived: true });
+  assert.equal(guard.unverifiedClick, true);
+  for (const frame of ["caret off", "new window"]) {
+    guard.saw(frame);
+    await guard.observe(frame);
+    assert.equal(guard.unverifiedClick, frame === "caret off");
+  }
+});
 test("a click that arrived lets typing follow, but is never sent twice", async () => {
   // Clicking into a text box often changes nothing that shows in a picture.
   const { guard, events } = setup({ snapshot: () => view() });
@@ -905,6 +950,46 @@ test("waiting for a click to finish drawing ends on a screen that always moves",
     /target changed/,
   );
 });
+test("the cached result of a tab click waits for its document to paint", async () => {
+  const tab = { ...button, role: "tab", state: false };
+  const { guard } = setup({ snapshot: () => view(tab) });
+  await guard.observe("before");
+  const before = await guard.before(click, noop);
+  await guard.recheck(before, click);
+  let elapsed = 0;
+  guard.delay = async (ms) => {
+    elapsed += ms;
+  };
+  guard.read = async () =>
+    elapsed < 400 ? "second tab with first document" : "second document";
+  await guard.after(click, false, {
+    arrived: true,
+    settle: true,
+    target: before.target,
+  });
+  assert.equal(guard.takeFrame().frame, "second document");
+  assert.equal(guard.unverified, false);
+  assert.ok(elapsed <= 600);
+});
+test("an ordinary click or an already selected tab can still settle early", async () => {
+  for (const control of [button, { ...button, role: "tab", state: true }]) {
+    const { guard } = setup({ snapshot: () => view(control) });
+    await guard.observe("before");
+    let elapsed = 0;
+    guard.delay = async (ms) => {
+      elapsed += ms;
+    };
+    guard.read = async () => "changed";
+    await guard.after(click, false, {
+      arrived: true,
+      settle: true,
+      target: { control },
+    });
+    assert.equal(guard.takeFrame().frame, "changed");
+    assert.equal(elapsed, 200);
+  }
+});
+
 test("delayed local feedback counts and unrelated actions keep whole-frame checks", async () => {
   const { guard } = setup({ screen: ["clock", "local", "scrolled"] });
   guard.patchMatches = (baseline, current, step) => {
@@ -940,6 +1025,103 @@ test("cancellation discards pending approval and verification", async () => {
   await assert.rejects(guard.after(click, false), { name: "AbortError" });
   assert.equal(guard.takeFrame(), null);
 });
+
+test("a focus request cannot outlive its turn or start after closing", async () => {
+  let reads = 0;
+  const keys = new Access(
+    {
+      focus({ signal }) {
+        if (++reads > 1) return { window: "new" };
+        return new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve({ window: "old" })),
+        );
+      },
+    },
+    500,
+  );
+  const access = new Access(null, 500, keys);
+  const first = access.focus();
+  const queued = access.focus();
+  await new Promise(setImmediate);
+  assert.equal(reads, 1);
+  access.close();
+  assert.deepEqual(await Promise.all([first, queued]), [null, null]);
+  assert.equal(reads, 1);
+  const notStarted = access.focus();
+  access.close();
+  assert.equal(await notStarted, null);
+  assert.equal(reads, 1);
+  assert.deepEqual(await access.focus(), { window: "new" });
+  assert.equal(reads, 2);
+});
+
+test("ending the session during a focus retry never starts another read", async () => {
+  const { guard } = setup();
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return { window: "old" };
+  };
+  guard.delay = async () => guard.reset();
+  const result = await guard.focusedIn();
+  assert.equal(reads, 1);
+  assert.equal(result, null);
+});
+
+test("Stop while waiting for a focused field cancels the next check", async () => {
+  const { guard } = setup();
+  guard.observation = { frame: "before", focus: { window: "old" } };
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return null;
+  };
+  guard.delay = async (ms) => {
+    if (ms === 50) guard.reset();
+  };
+  await assert.rejects(guard.before({ action: "type", text: "sample" }, noop), {
+    name: "AbortError",
+  });
+  assert.equal(reads, 1);
+});
+
+test("ending the session while a window settles stops keyboard checks", async () => {
+  const { guard } = setup();
+  guard.observation = { frame: "before" };
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return { window: "old" };
+  };
+  guard.read = async () => "after";
+  guard.delay = async () => guard.reset();
+  await assert.rejects(
+    guard.after({ action: "press", text: "up" }, false, { settle: true }),
+    { name: "AbortError" },
+  );
+  assert.equal(reads, 1);
+});
+
+test("Stop during an app launch discards its pending focus check", async () => {
+  const { guard } = setup();
+  const focus = Promise.withResolvers();
+  guard.observation = { frame: "before", focus: focus.promise };
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return null;
+  };
+  guard.read = async () => "after";
+  const pending = guard.after({ action: "open", text: "chrome" }, false, {
+    settle: true,
+  });
+  await new Promise(setImmediate);
+  guard.reset();
+  focus.resolve({ window: "old" });
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(reads, 0);
+});
+
 test("timeouts cancel a slow native request and discard its late result", async () => {
   const access = new Access(
     {

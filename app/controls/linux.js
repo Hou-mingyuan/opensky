@@ -28,7 +28,8 @@ EDITABLE = 1 << 7
 FOCUSED = 1 << 12
 VISIBLE = (1 << 25) | (1 << 30)  # showing and visible
 ENABLED = (1 << 8) | (1 << 24)   # enabled and sensitive
-EXCLUDED = (1 << 6) | (1 << 7) | (1 << 15) | (1 << 27)  # defunct, editable, iconified, stale
+DEAD = (1 << 6) | (1 << 15) | (1 << 27)  # defunct, iconified, stale
+EXCLUDED = DEAD | EDITABLE
 PRIVATE = re.compile(r'@|://|www\.|(?:\d[ -]?){6}|[\w+=/-]{24}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|'
                      r'\b(?:bearer|otp|password|passcode|secret|token|api[ _-]?key|verification code)\b', re.I)
 
@@ -195,24 +196,34 @@ def keyboard(win):
     # its name or text. The outermost match also covers what is inside it.
     until = time.monotonic() + 0.4
     pending = deque([win])
-    for _ in range(400):
-        if not pending or time.monotonic() > until:
+    seen = {win}
+    field = None
+    while pending:
+        if time.monotonic() > until:
             return None
         obj = pending.popleft()
-        if obj[0] != win[0]:
-            continue
         bits = call(obj, 'GetState')[0]
-        if bits & VISIBLE != VISIBLE:
+        if bits & VISIBLE != VISIBLE or bits & DEAD:
             continue
         if bits & FOCUSED and obj != win:
+            # Two live candidates cannot identify which would receive the keys.
+            if field is not None:
+                return None
             left, top, width, height = extents(obj)
             if width <= 0 or height <= 0:
                 return None
-            return dict(id=identity(obj), x=left, y=top, width=width, height=height)
+            field = dict(id=identity(obj), x=left, y=top, width=width, height=height)
+            continue
         # Never look inside a text box or a password field.
         if not bits & EDITABLE and call(obj, 'GetRole') != 40:
-            pending.extend(children(obj))
-    return None
+            for child in children(obj):
+                if child[0] != win[0] or child in seen:
+                    continue
+                if len(seen) >= 400:
+                    return None
+                seen.add(child)
+                pending.append(child)
+    return field if time.monotonic() <= until else None
 
 def main(request):
     global x, root, screen, bus
@@ -242,7 +253,7 @@ def main(request):
         if not state(win) & ACTIVE or focused() != owner:
             return None
         left, top, width, height = frame
-        return dict(window=token, field=field,
+        return dict(window=token, field=field, source=int(owner[0]),
                     frame=dict(x=left, y=top, width=width, height=height))
     if token != request['window']:
         return False
@@ -335,7 +346,15 @@ function createAdapter({
 
   async function focus({ signal } = {}) {
     const reply = await run({ op: "focus" }, signal);
-    return focusData(reply, token);
+    const result = focusData(reply, token);
+    if (
+      result &&
+      Number.isSafeInteger(reply.source) &&
+      reply.source > 1 &&
+      reply.source <= 0xffffffff
+    )
+      result.source = String(reply.source);
+    return result;
   }
 
   return {
