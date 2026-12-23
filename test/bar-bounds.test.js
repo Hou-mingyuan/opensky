@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   compact,
   BarBounds,
+  trim,
   onlyRoom,
   watchDisplays,
 } = require("../app/bar-bounds");
@@ -208,4 +209,84 @@ test("the bar opens on the display in use until somebody drags it", () => {
   assert.equal(layout.open(other, dragged), null);
   layout.place(main, dragged);
   assert.equal(layout.open(other, layout.last), null);
+});
+
+// Measured on X11: the corner for up to 76 ms, in a quarter of the times on a
+// busy computer. The bar moved 66 pixels aside and stopped changing screens.
+test("a wrong place right after the bar appears isn’t a drag", () => {
+  let now = 1000;
+  const bar = new BarBounds(() => now);
+  const screen = {
+    getDisplayMatching: ({ x }) => (x < 0 ? secondary : primary),
+  };
+  const corner = { x: 0, y: 0, ...compact };
+  const wide = { width: 372, height: 42 };
+  const start = bar.place(primary.workArea, null);
+  const there = bar.open(secondary.workArea, start);
+  assert.deepEqual(bar.fit(screen, there), there);
+  bar.appeared();
+  now += 76;
+  const grown = bar.fit(screen, corner, wide);
+  assert.deepEqual(grown, { x: -906, y: 37, ...wide });
+  now += 430;
+  assert.deepEqual(bar.fit(screen, grown, compact), there);
+  assert.deepEqual(bar.open(primary.workArea, there), start);
+});
+
+test("a dragged bar stays where it is when it appears again", () => {
+  let now = 1000;
+  const bar = new BarBounds(() => now);
+  const screen = { getDisplayMatching: () => primary };
+  bar.place(primary.workArea, null);
+  const dragged = { x: 300, y: 200, ...compact };
+  // They hid it right after dragging it.
+  assert.equal(bar.open(secondary.workArea, dragged), null);
+  assert.deepEqual(bar.fit(screen, dragged), dragged);
+  bar.appeared();
+  now += 5;
+  const corner = { x: 0, y: 0, ...compact };
+  assert.deepEqual(bar.fit(screen, corner), dragged);
+  // A drag after that counts, also to the corner.
+  now += 600;
+  assert.deepEqual(bar.fit(screen, corner), corner);
+});
+
+test("the bar keeps its height on a display with a smaller scale", () => {
+  // Windows makes no window lower than a title bar on the main display. With
+  // that one at 150%, it's 56 pixels everywhere, and the rest stays invisible.
+  const lowest = 56;
+  for (const [scaleFactor, sizes] of [
+    [1, [[240, 42]]],
+    [1.25, [[300, 53]]],
+    [1.5, []],
+  ]) {
+    let pixels = 0;
+    const asked = [];
+    const bar = {
+      setBounds: ({ height }) =>
+        (pixels = Math.max(lowest, Math.ceil(height * scaleFactor))),
+      getBounds: () => ({
+        x: 0,
+        y: 0,
+        width: 240,
+        height: Math.ceil(pixels / scaleFactor),
+      }),
+      getNativeWindowHandle: () => "bar",
+    };
+    const resize = (window, ...size) => {
+      assert.equal(window, "bar");
+      asked.push(size);
+      pixels = size[1];
+    };
+    const place = { x: 0, y: 7, width: 240, height: 42 };
+    bar.setBounds(place);
+    trim(bar, place, scaleFactor, resize);
+    assert.deepEqual(asked, sizes);
+    assert.equal(pixels, Math.ceil(42 * scaleFactor));
+    // A panel that's open is taller than that anyway.
+    const open = { ...place, height: 130 };
+    bar.setBounds(open);
+    trim(bar, open, scaleFactor, resize);
+    assert.equal(asked.length, sizes.length);
+  }
 });

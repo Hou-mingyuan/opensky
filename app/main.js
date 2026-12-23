@@ -11,6 +11,7 @@ const {
   clipboard,
   ClipboardItem,
   nativeImage,
+  powerMonitor,
   shell,
 } = require("electron");
 // The request must survive failed session detection. Exit before registering
@@ -27,6 +28,7 @@ if (waylandOnly && !wayland) {
 }
 const {
   portalDisplay,
+  portalPoint,
   portalSource,
   needsX11Relaunch,
   relaunchX11,
@@ -108,10 +110,11 @@ const { Presence } = require("./presence");
 const { normalizeBaseUrl } = require("./gateway-url");
 const { Updates } = require("./updates");
 const { permissions, requestMicrophone, OldAccess } = require("./permissions");
-const { compact, BarBounds, watchDisplays } = require("./bar-bounds");
+const { compact, BarBounds, trim, watchDisplays } = require("./bar-bounds");
 const {
   Visibility,
   MarkVisibility,
+  coverage,
   everywhere,
   letGo,
   mail,
@@ -147,6 +150,7 @@ const {
   approve,
   patchMatches,
   leftText,
+  movement,
   reviewing,
   reviewCount,
 } = require("./controls/review");
@@ -161,6 +165,8 @@ const {
   typeWindowsText,
   macText,
 } = require("./input-guard");
+const { idleSince } = require("./idle");
+const { x11Idle } = require("./x11-idle");
 const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
@@ -531,6 +537,21 @@ const guard = new Guard({
     const frame = topFrame();
     return frame === undefined ? sharedArea() : frame;
   },
+  // GNOME can't count clicks, but it tells when somebody else presses a key or
+  // a button, and that ends the request. A click elsewhere moves the mouse too.
+  // X11 tells how long ago anyone used either of them. Hyprland doesn't.
+  untouched: async (since) => {
+    if (driver.x11) return unusedSince(since, guard.signal);
+    if (!driver.gnome) return false;
+    sawPointer(await cursor());
+    return !driver.typing() && mouseMoved < since;
+  },
+  // Whether they surely pressed something since, and didn't just move the mouse.
+  pressed: async (since) => {
+    if (!driver.x11 || !parked) return false;
+    const quiet = await unusedSince(since, guard.signal, { patient: false });
+    return quiet === false && samePlace(await cursor(), parked);
+  },
   bounds: () => {
     if (
       compositor ||
@@ -613,6 +634,7 @@ const guard = new Guard({
   reviewMode,
   patchMatches,
   leftText,
+  movement,
 });
 function reviewMode() {
   return reviewLevel(config);
@@ -707,6 +729,7 @@ const updates = new Updates({
       });
     });
   },
+  renamed: (file) => login.repair(file),
   // An update is waiting, or was taken back.
   offered: () => {
     presence?.refresh();
@@ -1276,11 +1299,13 @@ setupHandler("testAccess", async (event) => {
           await testSharing(async () => {
             // These facts disappear when we release the portal. Either
             // check can fail without discarding a successful test image.
-            portalMonitor = portalDisplay(
-              screen.getAllDisplays(),
-              driver.portal.bounds,
+            const { bounds } = driver.portal;
+            portalMonitor = portalDisplay(screen.getAllDisplays(), bounds);
+            portalPointer = portalPoint(
+              await driver.cursor().catch(() => null),
+              bounds,
+              portalMonitor,
             );
-            portalPointer = await driver.cursor().catch(() => null);
           });
           return true;
         }
@@ -1316,11 +1341,18 @@ setupHandler("testAccess", async (event) => {
   }
 });
 const layout = new BarBounds();
+const trimBar = () => {
+  if (!windows || !layout.last) return;
+  const { scaleFactor } = screen.getDisplayMatching(bar.getBounds());
+  trim(bar, layout.last, scaleFactor, driver.resize);
+};
 function position(size) {
   const bounds = bar.getBounds();
   const next = layout.fit(screen, bounds, size);
-  if (Object.keys(next).some((key) => next[key] !== bounds[key]))
+  if (Object.keys(next).some((key) => next[key] !== bounds[key])) {
     bar.setBounds(next);
+    trimBar();
+  }
   // macOS draws the shadow from the shape of the window's contents.
   if (mac) bar.invalidateShadow();
 }
@@ -1412,6 +1444,8 @@ async function show({ listen = true } = {}) {
   // With one display there's nothing to find out, so it shows at once.
   if (away && manyScreens && workScreen.all().length > 1) await bringBar();
   if (bar.isDestroyed()) return;
+  // Hyprland gives the keyboard to a window that appears, not to one that asks.
+  if (driver.hypr && bar.isVisible() && !bar.isFocused()) bar.hide();
   bar.show();
   bar.focus();
   guard.access.warm?.();
@@ -1457,6 +1491,7 @@ async function bringBar() {
     bar.setBounds(place);
     // Between displays with another scale, Windows sizes it for the old one.
     if (windows) bar.setBounds(place);
+    trimBar();
   } catch {
     // It opens where it was.
   }
@@ -1587,6 +1622,8 @@ async function hyprlandReleased(version, signal) {
 // they typed in it, such as in Settings, it stays there. Their next letters must
 // not end up in another app, so the request pauses instead.
 function barFocused() {
+  // Hyprland did this while the bar came back, and it's being undone.
+  if (visibility?.handoff?.expected) return;
   barFocusVersion++;
   // Refocusing during work must pause it. Remember the click for the
   // *next* spoken request only, if the person hasn't started typing.
@@ -1619,6 +1656,10 @@ async function release() {
   handedBack = performance.now();
   if (driver.hypr) {
     await driver.release();
+    // The bar hears about it a little later. Until then, it wouldn't hide, and
+    // it would be in the picture.
+    for (let i = 0; i < 25 && !bar.isDestroyed() && bar.isFocused(); i++)
+      await delay(10);
     return;
   }
   if (linux) {
@@ -1940,6 +1981,15 @@ const tookMouse = (from, to) =>
 // When the person last moved the shared pointer, as far as we saw.
 let mouseMoved = -Infinity;
 let strayed;
+// Where the shared pointer was right after Opensky's last click.
+let parked = null;
+const samePlace = (a, b) => a.x === b.x && a.y === b.y;
+// On X11, whether nobody used the mouse or keyboard since then.
+const unusedSince = idleSince({
+  exact: x11Idle(),
+  seconds: () => powerMonitor.getSystemIdleTime(),
+  delay,
+});
 // Its next move counts from here. Opensky's own moves aren't the person's.
 function watchPointer(place) {
   strayed = watchMovement(config.pointerMode);
@@ -2042,6 +2092,17 @@ function arm() {
     },
     driver.hypr ? 140 : 45,
   ));
+}
+// GNOME's latest picture can still show the bar after it's gone.
+function barLeaves(seen) {
+  let area = null;
+  try {
+    area = coverage(bar.getBounds(), shared());
+    if (!area) return; // It's on another display.
+  } catch {
+    // Without its place, the next picture only waits for a moment.
+  }
+  driver.leaving(seen ? area : null);
 }
 let requestId = 0;
 const requests = new Map();
@@ -2308,7 +2369,8 @@ async function act(steps, localOnly = false, checkCapture) {
   try {
     const result = await runBatch(steps, localOnly, undefined, checkCapture);
     if (current === lesson && token === epoch) {
-      if (guard.unverified || guard.unverifiedClick) current.failed = true;
+      if (guard.unverified || guard.unverifiedClick || guard.skipped)
+        current.failed = true;
       else current.add(steps);
     }
     return result;
@@ -2329,7 +2391,25 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
     const hiding = hideThinkingBar();
     if (hiding) await hiding;
     if (token !== epoch || reviewing()) throw Error("Cancelled");
-    return await execute(steps, localOnly, resolveStep, checkCapture);
+    const progress = { index: 0, result: "" };
+    try {
+      return await execute(
+        steps,
+        localOnly,
+        resolveStep,
+        checkCapture,
+        progress,
+      );
+    } catch (error) {
+      // Only an AI that looks at the result can decide again.
+      const ai = !localOnly && !resolveStep && checkCapture;
+      const again = ai && token === epoch && !reviewing();
+      const ran = steps.slice(0, progress.index);
+      const said = again && (await guard.lookAgain(error, ran));
+      if (!said || token !== epoch) throw error;
+      // What it learned about the steps before still counts.
+      return [progress.result, said].filter(Boolean).join(" ");
+    }
   } finally {
     if (executing === token) executing = undefined;
   }
@@ -2410,7 +2490,7 @@ async function soundsClear(signal) {
     signal.throwIfAborted();
   }
 }
-async function execute(steps, localOnly, resolveStep, checkCapture) {
+async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
   checkCapture?.();
   if (windowOnly.active) scopedBatch(steps);
   if (typedDuringVoice()) guard.concurrent = true;
@@ -2517,6 +2597,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     return true;
   };
   for (const [index, step] of steps.entries()) {
+    Object.assign(progress, { index, result });
     await soundsClear(signal);
     away = background = physical = false;
     if (steering) watchPointer(last);
@@ -2638,7 +2719,8 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     if (windowOnly.active && a === "click" && !before.pressed)
       throw Error(unsupported);
     if (background && !before.pressed) throw Error(needsFocus);
-    let arrived = false;
+    let arrived = false,
+      still;
     // What the person does from here on isn't part of this step. `own` is what
     // Opensky is about to add to the counts. A Mac counts its shortcuts too.
     let hand;
@@ -2655,10 +2737,10 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         own,
         window: frontNow(),
         there: a === "open" && alreadyThere(s.text),
-        // Whether keys follow. They must not go where the person just clicked.
+        // The next keys, if any. They must not go where the person just clicked.
         keys: steps
           .slice(index + 1)
-          .some(({ action }) => action === "type" || action === "press"),
+          .find(({ action }) => action === "type" || action === "press"),
       };
     };
     const clicking = async (place) => {
@@ -2669,6 +2751,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
       // Windows tells that a button went down, not how often.
       starts({ clicks: mac ? double : 1 });
       await driver.click(place, a === "right_click" ? "right" : "left", double);
+      hand.at = performance.now();
       // Look once, so the next press counts by itself.
       driver.clicks?.();
     };
@@ -2683,8 +2766,14 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         settle: true,
         hand,
         target: before.target,
-        // Another window can get the keyboard while the page still moves.
-        checkTakeover: !ownPointer && a === "scroll" ? check : null,
+        // Another window can get the keyboard while the page still moves. So it
+        // can between a click and the text for it.
+        checkTakeover:
+          !ownPointer &&
+          (a === "scroll" || (a.includes("click") && hand.keys && still))
+            ? check
+            : null,
+        still,
       });
       if (feedback) result = [result, feedback].filter(Boolean).join(" ");
     };
@@ -2840,6 +2929,23 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
           await check();
         }
         await clicking(last);
+        // Without a hand on the mouse meanwhile, that's where the click went.
+        // Then typing can follow into a box that was selected already.
+        const clicked = performance.now();
+        const there = await position();
+        parked = there;
+        arrived = !tookMouse(last, there);
+        still = async () => {
+          if (driver.x11 && (await unusedSince(clicked, signal))) return true;
+          const place = await position();
+          sawPointer(place);
+          if (mouseMoved >= clicked) return false;
+          // GNOME tells when somebody else presses a key, and that ends the
+          // request. Hyprland doesn't tell. On X11, only the mouse can have moved
+          // a little, or it was something else.
+          if (driver.gnome) return true;
+          return driver.x11 && samePlace(place, there) ? "used" : null;
+        };
       }
       if (a === "scroll") {
         await check();
@@ -2925,7 +3031,11 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     // A click or key can change focus. A wait, a move or a mark can't
     // authorize a different window to receive the next step.
     if (a.includes("click") || a === "press") returned = null;
-    if (a === "type") guard.wrote(s.text);
+    if (a === "type") {
+      guard.wrote(s.text);
+      // On X11, Opensky's own keys count as use too.
+      hand.at = performance.now();
+    }
     if (!localOnly) await delay(config.slow ? 250 : 55);
     await verify();
     if (
@@ -2985,7 +3095,11 @@ function connect() {
   function prepare() {
     if (!reviewing() && visibility.park()) {
       presence?.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
-      settled = delay(55);
+      // A button's name shows below it, in a window of its own. Hyprland fades
+      // that out for 0.15 seconds after the bar is gone.
+      const named =
+        driver.hypr && contains(bar.getBounds(), screen.getCursorScreenPoint());
+      settled = delay(named ? 200 : 55);
     }
   }
   // The image stays bound to its original target while the bar is visible.
@@ -2995,11 +3109,14 @@ function connect() {
     const token = epoch;
     const version = barFocusVersion;
     visibility.restore();
+    const { handoff } = visibility;
     return async () => {
+      // The bar can have the keyboard for a moment until Hyprland returns it.
+      const returned = !handoff || (await handoff.promise);
       const check = () => {
         if (token !== epoch || bar.isDestroyed() || reviewing())
           throw Error("Cancelled");
-        if (bar.isFocused() || version !== barFocusVersion)
+        if (!returned || bar.isFocused() || version !== barFocusVersion)
           throw Error("Paused · You took control");
       };
       check();
@@ -3114,12 +3231,15 @@ function connect() {
     done: (message) =>
       message.startsWith("Paused · ")
         ? stop(message)
-        : finish(
-            tr(message),
-            acted && message.length <= 48 && !/[\n?]/.test(message)
-              ? "done"
-              : "reply",
-          ),
+        : // It ended without a word although a step is still missing.
+          guard.unfinished && /^done[.!]?$/i.test(message)
+          ? stop("Paused · The target changed. Ask again.")
+          : finish(
+              tr(message),
+              acted && message.length <= 48 && !/[\n?]/.test(message)
+                ? "done"
+                : "reply",
+            ),
     // A door or a cough isn't a request that went wrong.
     missed: (brief) =>
       finish(brief ? "" : tr("Didn’t catch that. Try again?"), "missed"),
@@ -3943,6 +4063,7 @@ if (
 else
   app.whenReady().then(() => {
     startedAtLogin = login.launchedAtLogin();
+    if (!waylandOnly) login.repair();
     locale = language(app.getPreferredSystemLanguages()[0] || app.getLocale());
     configPath = path.join(app.getPath("userData"), "preferences.json");
     if (driver.gnome) {
@@ -3995,14 +4116,22 @@ else
     bar = windowFor("bar", compact);
     if (windows) trueFocus(bar, () => driver.active());
     toBar = mail(bar.webContents);
-    visibility = new Visibility(bar, driver);
+    visibility = new Visibility(bar, driver, driver.leaving && barLeaves);
     if (waylandOnly)
       bar.on("blur", () => {
         previous = undefined;
       });
     bar.on("focus", barFocused);
+    if (linux && !waylandOnly)
+      bar.on("show", () => {
+        position();
+        layout.appeared();
+      });
+    // Dragged to another display, Windows sizes it again.
+    if (windows) bar.on("moved", trimBar);
     bar.webContents.on("before-input-event", (_, input) => barTyped(input));
     bar.setBounds(layout.place(primary().workArea, null));
+    driver.steady?.().catch(() => {});
     if (mac)
       systemPreferences.subscribeWorkspaceNotification(
         "NSWorkspaceDidActivateApplicationNotification",

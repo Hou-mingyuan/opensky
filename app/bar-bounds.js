@@ -5,8 +5,20 @@ const compact = { width: 240, height: 42 };
 // display edge may have to shift, but closing it should undo that shift.
 // Dragging either size establishes a new anchor on the current display.
 class BarBounds {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.since = -Infinity;
+  }
+
+  // For a moment after the bar appears, X11 can report the corner of the screen.
+  // Nobody can have dragged it there yet. Fit it first, in case they did before.
+  appeared() {
+    this.since = this.now();
+  }
+
   // At fractional scale Electron can report a larger size than we set.
-  fit(screen, current, size = this.last ?? current) {
+  fit(screen, reported, size = this.last ?? reported) {
+    const current = this.now() - this.since < 500 ? this.last : reported;
     const { bounds, workArea } = screen.getDisplayMatching(current);
     // Electron can return a display even when the bar's screen is gone.
     if (
@@ -61,6 +73,17 @@ class BarBounds {
     this.last = { x, y, width, height };
     return this.last;
   }
+}
+// Windows makes no window lower than a title bar on the main display, also on a
+// display with a smaller scale. The bar would get a strip below it there that
+// nobody sees and that still takes clicks. Electron rounds up by one.
+function trim(bar, { width, height }, scaleFactor, resize) {
+  if (bar.getBounds().height <= height + 1) return;
+  resize(
+    bar.getNativeWindowHandle(),
+    Math.ceil(width * scaleFactor),
+    Math.ceil(height * scaleFactor),
+  );
 }
 // The Dock or the taskbar took or gave back some room, for example for the icon
 // of an app that just opened. Nothing on the display moved, so clicks still
@@ -130,4 +153,4 @@ function watchDisplays(screen, mac) {
     return true;
   };
 }
-module.exports = { compact, BarBounds, onlyRoom, watchDisplays };
+module.exports = { compact, BarBounds, trim, onlyRoom, watchDisplays };
