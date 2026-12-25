@@ -1094,6 +1094,21 @@ test("a shortcut has no text box to click, so the AI hears what else works", asy
   assert.match(said, /visible button instead of the keys/);
   assert.doesNotMatch(said, /text belongs/);
 });
+test("an AI that sends one step at a time isn't asked for two", async () => {
+  for (const step of [type, enter])
+    for (const alone of [true, false]) {
+      const desk = desktop({ focus: null });
+      desk.clicks = desk.strokes = null;
+      desk.quiet = () => true;
+      desk.guard.oneStep = () => alone;
+      await desk.look();
+      desk.draw("clock", 60);
+      const said = await skip(desk, step);
+      assert.match(said, /click the box.*first/i);
+      assert.equal(/in the same call/.test(said), !alone);
+      assert.equal(/after that\./.test(said), alone);
+    }
+});
 test("text doesn't follow a click that wasn't sent", async () => {
   const desk = desktop();
   await desk.look();
