@@ -37,6 +37,8 @@
 
 **The Mac and Windows downloads are signed.** Apple also notarized the Mac app and disk image.
 
+**A Windows PC with an ARM processor?** Use the same Windows download. It includes ARM programs for speech and the private AI, and Opensky picks them by itself.
+
 **Updating from 0.8.0 or earlier?** Your AI, keys and settings stay. The app looks different and setup is new, so you may want to run **Settings → More → Set up again**. Leave Smart App Control enabled on Windows.
 
 **Try it without an account or API key.** When setup asks you to choose an AI, press **Decide later** and finish. Type `label Hello` in the bar and press Enter. A label appears on your screen. Next, type `open downloads` to open your Downloads folder. Both commands run on your computer.
