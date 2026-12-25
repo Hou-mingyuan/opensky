@@ -561,3 +561,79 @@ test("steps that weren’t sent don’t count as repeated", async () => {
   assert.equal(ran, 4);
   assert.deepEqual(done, ["Done."]);
 });
+
+test("history replays reasoning_content from thinking models between tasks", async () => {
+  const sent = [],
+    answers = [];
+  const client = makeClient(async (_, { body }) => {
+    sent.push(JSON.parse(body).messages);
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "Opened Notepad.",
+            reasoning_content: "The user wants Notepad again.",
+          },
+        },
+      ],
+    });
+  }, []);
+  client.done = (text) => answers.push(text);
+  await client.ask("Open Notepad.");
+  await client.ask("Open the second task.");
+  assert.deepEqual(answers, ["Opened Notepad.", "Opened Notepad."]);
+  const replayed = sent[1].find(
+    (message) =>
+      message.role === "assistant" && message.content === "Opened Notepad.",
+  );
+  assert.ok(replayed, "the first answer is remembered");
+  assert.equal(replayed.reasoning_content, "The user wants Notepad again.");
+});
+
+test("a stopped request keeps a thinking model's conversation complete", async () => {
+  let asked = 0,
+    sent;
+  const client = makeClient(async (_, { body }) => {
+    sent = JSON.parse(body).messages;
+    if (++asked === 2) client.interrupt();
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "Done.",
+            reasoning_content: "Thought " + asked,
+          },
+        },
+      ],
+    });
+  }, []);
+  client.done = client.cancel = () => {};
+  for (const text of ["Open Notes.", "Close it.", "Open it again."])
+    await client.ask(text);
+  assert.deepEqual(
+    sent
+      .filter(({ role }) => role === "assistant")
+      .map((message) => message.reasoning_content),
+    ["Thought 1", ""],
+  );
+});
+
+test("remembered history without reasoning_content keeps its exact shape", async () => {
+  const sent = [];
+  const client = makeClient(async (_, { body }) => {
+    sent.push(JSON.parse(body).messages);
+    return Response.json({
+      choices: [{ message: { role: "assistant", content: "Done." } }],
+    });
+  }, []);
+  client.done = () => {};
+  await client.ask("Open Notepad.");
+  await client.ask("Open the second task.");
+  const remembered = sent[1].find(
+    (message) => message.role === "assistant" && message.content === "Done.",
+  );
+  assert.ok(remembered, "the first answer is remembered");
+  assert.deepEqual(remembered, { role: "assistant", content: "Done." });
+});
