@@ -1513,7 +1513,10 @@ function origin() {
 // It opens on the screen in use, unless the person dragged it somewhere.
 async function bringBar() {
   try {
-    const display = (await windowDisplay()) ?? pointerDisplay();
+    // show() has just noted the window. A click on the icon in the taskbar
+    // makes the taskbar the one in front.
+    const display =
+      (await windowDisplay(guard.signal, true)) ?? pointerDisplay();
     const place = layout.open(display.workArea, bar.getBounds());
     if (!place) return;
     bar.setBounds(place);
@@ -1765,12 +1768,13 @@ const pointerDisplay = () =>
   screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
 const barDisplay = () => screen.getDisplayMatching(bar.getBounds());
 // Undefined without a window, and null if it's unclear which screen it's on.
-async function windowDisplay(signal = guard.signal) {
+async function windowDisplay(signal = guard.signal, noted = false) {
   let frame;
   if (windows) {
-    const window = bar.isFocused()
-      ? previous
-      : await inFront(() => signal.throwIfAborted());
+    const window =
+      noted || bar.isFocused()
+        ? previous
+        : await inFront(() => signal.throwIfAborted());
     frame = window && driver.frameOf?.(window);
     // Only the desktop and the taskbar say nothing about a display.
     if (
@@ -4275,7 +4279,7 @@ else
         refreshSettings();
         presence.refresh();
       });
-    presence = new Presence({ state: presenceState, choose, open: show, tr });
+    presence = new Presence({ state: presenceState, choose, tr });
     applyPresence();
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a
