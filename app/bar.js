@@ -418,8 +418,10 @@ async function startVoice(automatic, trialId) {
     try {
       await capture();
     } catch (error) {
-      // Cancelling one screen request leaves the microphone running.
-      if (error !== screenCancelled) throw error;
+      // Cancelling one screen request leaves the microphone running. So does a
+      // refusal by Windows. A request that needs the screen asks again, and
+      // then says what's wrong or gets a single picture.
+      if (error !== screenCancelled && error.message !== refused) throw error;
     }
   }
 }
@@ -550,6 +552,8 @@ document.onkeydown = (e) => {
   } else sky.send("hide");
 };
 const screenCancelled = Error("Cancelled");
+const refused =
+  "Opensky couldn’t see the screen. Check screen capture in Windows Settings.";
 function capture() {
   if (opening) return opening;
   if (display) return Promise.resolve();
@@ -563,7 +567,7 @@ function capture() {
         // The source can fail even when Windows already allows sharing.
         throw Error(
           prefs?.platform === "win32" && cause?.name === "NotReadableError"
-            ? "Opensky couldn’t see the screen. Check screen capture in Windows Settings."
+            ? refused
             : "Opensky couldn’t see the screen.",
           { cause },
         );

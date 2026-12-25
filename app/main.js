@@ -160,6 +160,7 @@ const {
 } = require("./controls/review");
 const { paste } = require("./paste");
 const { createShare, WorkScreen } = require("./share");
+const { capturesOff } = require("./windows-capture");
 const { Login, LOGIN_FLAG } = require("./login");
 const { trustSystem } = require("./certificates");
 const { followSystemProxy, followProxy } = require("./proxy");
@@ -1305,7 +1306,7 @@ async function testFrame(signal) {
     signal.throwIfAborted();
     return !nativeImage.createFromDataURL(frame).isEmpty();
   } finally {
-    if (token === epoch && !busy && !voice) ui("release");
+    if (token === epoch && !busy && !voice) releaseScreen();
   }
 }
 // Only the bar can request the full report.
@@ -1736,6 +1737,16 @@ function clearOverlay() {
     overlay.webContents.send("clear");
   }
 }
+const screenSource = (sources) =>
+  workScreen.source(
+    sources,
+    windows
+      ? (display) =>
+          display.id === screen.getPrimaryDisplay().id
+            ? driver.primaryScreen()
+            : driver.screenNumber(monitorPixels(display))
+      : undefined,
+  );
 const sharing = createShare(async () => {
   if (windowOnly.active) return windowOnly.source();
   const selected = driver.gnome && driver.portal.bounds;
@@ -1744,16 +1755,7 @@ const sharing = createShare(async () => {
     types: ["screen"],
     thumbnailSize: { width: 0, height: 0 },
   });
-  if (!driver.gnome)
-    return workScreen.source(
-      sources,
-      windows
-        ? (display) =>
-            display.id === screen.getPrimaryDisplay().id
-              ? driver.primaryScreen()
-              : driver.screenNumber(monitorPixels(display))
-        : undefined,
-    );
+  if (!driver.gnome) return screenSource(sources);
   return selected === driver.portal.bounds
     ? portalSource(sources, screen.getAllDisplays(), selected)
     : null;
@@ -1859,7 +1861,7 @@ function workOn(display) {
   // An open picture, and anything read from it, is about the other screen.
   guard.moved();
   sharing.end();
-  ui("release");
+  releaseScreen();
   clearOverlay();
   return true;
 }
@@ -1988,7 +1990,7 @@ function finish(message, kind = "done") {
   ui("busy", false);
   if (!voice) {
     if (!numbers.active) globalShortcut.unregister("Escape");
-    ui("release");
+    releaseScreen();
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       live?.close();
@@ -2165,26 +2167,58 @@ async function takeMedia(kind, arg) {
   if (kind !== "frame" && kind !== "zoom") throw Error(unsupported);
   return windowOnly.read(() => captureMedia(kind, arg));
 }
+// Windows 11 26H2 can refuse live video of the screen to an app like this one,
+// even if its settings allow it. Until the screen is released, take a new
+// picture each time instead. Never go around somebody's own choice there.
+const refused =
+  "Opensky couldn’t see the screen. Check screen capture in Windows Settings.";
+let stills = false;
+function releaseScreen() {
+  stills = false;
+  ui("release");
+}
+async function still() {
+  const display = shared();
+  const { width, height } = monitorPixels(display);
+  const sources = await desktopCapturer.getSources({
+    types: ["screen"],
+    thumbnailSize: { width, height },
+  });
+  if (shared().id !== display.id) throw Error("Display changed. Ask again.");
+  const img = screenSource(sources)?.thumbnail;
+  if (!img || img.isEmpty()) throw Error(refused);
+  return img;
+}
 async function captureMedia(kind, arg) {
   if (driver.gnome && kind === "record") shared();
-  if (compositor && kind !== "record") {
-    const img = await capture();
-    if (kind === "zoom") return compositorDetail(img, arg);
-    const { width, height } = img.getSize();
-    if (kind === "crop") {
-      const x = Math.floor((width * arg.x) / 1000),
-        y = Math.floor((height * arg.y) / 1000);
-      return img
-        .crop({
-          x,
-          y,
-          width: Math.max(1, Math.floor((width * arg.w) / 1000)),
-          height: Math.max(1, Math.floor((height * arg.h) / 1000)),
-        })
-        .toDataURL();
-    }
-    return jpeg(img);
+  if (kind === "record") return fromStream(kind, arg);
+  if (compositor) return part(await capture(), kind, arg);
+  if (stills) return part(await still(), kind, arg);
+  try {
+    return await fromStream(kind, arg);
+  } catch (error) {
+    if (error.message !== refused || windowOnly.active || capturesOff())
+      throw error;
+    const token = epoch;
+    const img = await still();
+    if (token === epoch) stills = true;
+    return part(img, kind, arg);
   }
+}
+function part(img, kind, arg) {
+  if (kind === "zoom") return compositorDetail(img, arg);
+  if (kind !== "crop") return jpeg(img);
+  const { width, height } = img.getSize();
+  return img
+    .crop({
+      x: Math.floor((width * arg.x) / 1000),
+      y: Math.floor((height * arg.y) / 1000),
+      width: Math.max(1, Math.floor((width * arg.w) / 1000)),
+      height: Math.max(1, Math.floor((height * arg.h) / 1000)),
+    })
+    .toDataURL();
+}
+function fromStream(kind, arg) {
   return new Promise((resolve, reject) => {
     const id = ++requestId;
     // Don't say that it timed out. That would read like a lost connection.
