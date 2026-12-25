@@ -208,7 +208,14 @@ test("only a whole “Allow” allows, and no is easy", () => {
   const words = { yes: "Allow", no: "Don’t send" };
   for (const text of ["Allow", "allow.", " ALLOW! "])
     assert.equal(spokenAnswer(text, words), true, text);
-  for (const text of ["Don’t send", "dont send", "No", "Stop.", "cancel"])
+  for (const text of [
+    "Don’t send",
+    "dont send",
+    "No",
+    "Stop.",
+    "¡Para!",
+    "停止",
+  ])
     assert.equal(spokenAnswer(text, words), false, text);
   for (const text of [
     "",
