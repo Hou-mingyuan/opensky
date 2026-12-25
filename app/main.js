@@ -144,6 +144,7 @@ const {
   LastApp,
   settledWindow,
 } = require("./controls/front");
+const { bringForward } = require("./controls/forward-mac");
 const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { clickPatch, pointTarget } = require("./controls/map");
@@ -2943,7 +2944,15 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         visibility.park(windows ? screen.screenToDipPoint(at) : at)
       )
         await delay(35);
-      if (a.includes("click") && !localOnly) await guard.recheck(before, s);
+      if (a.includes("click") && !localOnly) {
+        await guard.recheck(before, s);
+        if (mac) {
+          // Nothing comes forward while they are dragging.
+          await pointer.free(before.verify ?? check);
+          if (await bringForward(at, { signal, delay }))
+            await guard.cameForward(before, s);
+        }
+      }
       const send = (place) => {
         checkCapture?.();
         checkDisplay();

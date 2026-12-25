@@ -78,6 +78,10 @@ function loadCommand(t, Client, driver = {}, cursor, options = {}) {
   stub("../app/controls/platform", {
     platformAccess: () => options.access ?? { close() {} },
   });
+  // Never raise a real window.
+  stub("../app/controls/forward-mac", {
+    bringForward: options.bringForward ?? (async () => false),
+  });
   if (options.approve) {
     stub("../app/controls/review", {
       approve: options.approve,
