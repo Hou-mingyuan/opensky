@@ -45,6 +45,7 @@ const { randomUUID } = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
+const { setDefaultAutoSelectFamilyAttemptTimeout } = require("node:net");
 const {
   languageCatalog,
   languageCode,
@@ -67,6 +68,7 @@ const {
   transcribe,
   endpoint,
   usePackagedWhisper,
+  expectLanguages,
   WhisperUnavailable,
 } = require("./local-services");
 const { WhisperServer } = require("./whisper");
@@ -81,6 +83,7 @@ const {
   credentials,
   readKey,
   saveConfig,
+  forgetKey,
   codexModels,
   liveModels,
   slots,
@@ -122,7 +125,7 @@ const {
   trueFocus,
   watchActiveWindow,
 } = require("./visibility");
-const { Pointer, Unseen, gridPoint } = require("./pointer");
+const { Pointer, Unseen, gridPoint, wheelRest } = require("./pointer");
 const { createBrowser } = require("./browser");
 const {
   browserCommand,
@@ -157,6 +160,8 @@ const {
 const { paste } = require("./paste");
 const { createShare, WorkScreen } = require("./share");
 const { Login, LOGIN_FLAG } = require("./login");
+const { trustSystem } = require("./certificates");
+const { followSystemProxy, followProxy } = require("./proxy");
 const {
   pointerMode,
   movedDuringAction,
@@ -168,6 +173,10 @@ const {
 const { idleSince } = require("./idle");
 const { x11Idle } = require("./x11-idle");
 const { language, translate } = require("./i18n");
+// By default, each address of a server gets a quarter of a second to answer. On
+// a slow or busy line none of them makes it, and every download and request
+// fails, however often someone tries.
+setDefaultAutoSelectFamilyAttemptTimeout(1000);
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
 let visibility;
@@ -256,7 +265,9 @@ const packagedPrograms = (name) =>
       );
 function packagedWhisper() {
   if (linux || process.env.OPENSKY_WHISPER_PORT) return;
-  const server = new WhisperServer(packagedPrograms("whisper"));
+  const server = new WhisperServer(packagedPrograms("whisper"), {
+    translated: windows && app.runningUnderARM64Translation,
+  });
   server.incomplete = !server.available();
   // From source, people may not have built it. An installed app always has it.
   if (server.incomplete && !app.isPackaged) return;
@@ -375,6 +386,13 @@ function screenName() {
 const windowSupported =
   !waylandOnly && !compositor && !(linux && process.env.WAYLAND_DISPLAY);
 let candidate;
+// The Windows helper leaves on Stop and after ten quiet minutes, and knows no
+// window until it has started again. An unknown window can't be chosen, so wait.
+async function focusedWindow() {
+  const { signal } = guard;
+  await guard.access.warm?.(signal);
+  return signal.aborted ? null : guard.access.focus();
+}
 // A shortcut remembers the target before the bar takes focus. Releasing
 // the bar to an unexpected window must never grant access to that window.
 async function identifyWindow() {
@@ -384,13 +402,13 @@ async function identifyWindow() {
     return identity && !identity.endsWith(":0") ? identity : null;
   }
   if (!linux) return frontNow()?.toString();
-  return (await guard.access.focus())?.window;
+  return (await focusedWindow())?.window;
 }
 async function foregroundWindow() {
   try {
     if (!windowSupported || bar?.isFocused()) return null;
     const before = linux ? null : await identifyWindow();
-    const focused = await guard.access.focus();
+    const focused = await focusedWindow();
     if (!focused?.window || !focused.frame || bar?.isFocused()) return null;
     const { frame } = focused;
     if (!linux && (!before || before !== (await identifyWindow()))) return null;
@@ -1008,29 +1026,30 @@ handle("setup", async (action, value) => {
     return show();
   }
 });
-// ChatGPT's own sign-in program. People who already have one keep it.
+// ChatGPT's own sign-in program. People who already have one keep it, and
+// Opensky uses its own copy instead if theirs doesn't start or is too old.
 handle("connector", async () => {
-  try {
-    return void codex.command();
-  } catch {
-    let last = 0;
-    await installConnector({
-      progress: (done, total) => {
-        if (done < total && Date.now() - last < 150) return;
-        last = Date.now();
-        setup.send("connector", { done, total });
-      },
-    }).catch((error) => {
-      throw Error(
-        {
-          space: "There isn’t enough free space for the ChatGPT connector.",
-          changed:
-            "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.",
-        }[error.kind] ||
-          "The ChatGPT connector couldn’t be downloaded. Check your internet connection.",
-      );
-    });
-  }
+  const { works, outdated } = await codex.inspect();
+  if (works && !outdated) return;
+  let last = 0;
+  await installConnector({
+    progress: (done, total) => {
+      if (done < total && Date.now() - last < 150) return;
+      last = Date.now();
+      setup.send("connector", { done, total });
+    },
+  }).catch((error) => {
+    // An older Codex can still have a model that works.
+    if (works) return;
+    throw Error(
+      {
+        space: "There isn’t enough free space for the ChatGPT connector.",
+        changed:
+          "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.",
+      }[error.kind] ||
+        "The ChatGPT connector couldn’t be downloaded. Check your internet connection.",
+    );
+  });
 });
 handle("onDevice", async (action) => {
   if (action === "download") onDevice.download();
@@ -1101,7 +1120,11 @@ handle("connect", async (choice) => {
       if (checkModel) {
         const available = await account(false);
         if (!available.some((m) => m.id === model))
-          throw Error("Select an available ChatGPT vision model in Settings.");
+          throw Error(
+            (await codex.inspect()).outdated
+              ? "This model needs a newer ChatGPT connector. Press Switch, then ChatGPT, and Opensky adds it."
+              : "Select an available ChatGPT vision model in Settings.",
+          );
       } else if (checkLocal) {
         const { models } = await inspectServer(
           next.customBaseUrl,
@@ -1150,9 +1173,8 @@ handle("forgetKey", () => {
   const slot = slots[provider()];
   if (!slot) return settings();
   connectionRequest++;
-  const next = { ...config };
+  const next = forgetKey(config, slot);
   if (next.autoListen) delete next.autoListen;
-  delete next[slot];
   write(next);
   stop();
   refreshSettings();
@@ -1424,13 +1446,15 @@ async function show({ listen = true } = {}) {
     if (windowOnly.active && windowSupported && !busy) {
       const token = epoch;
       // On Windows the UI Automation token includes process start time.
-      // A recycled handle alone cannot authorize a new selection.
+      // A recycled handle alone cannot authorize a new selection, and neither
+      // can a window that came to the front in the meantime.
       const intended = await (
-        process.platform === "win32"
-          ? Promise.resolve(guard.access.focus()).then((focus) => focus?.window)
+        windows
+          ? foregroundWindow().then((window) => window?.token)
           : identifyWindow()
       ).catch(() => null);
-      if (bar.isDestroyed() || token !== epoch) return;
+      // They may have pressed the shortcut again, and the bar is already open.
+      if (bar.isDestroyed() || token !== epoch || bar.isFocused()) return;
       candidate = intended;
     }
     if (waylandOnly) {
@@ -1908,22 +1932,22 @@ function listeningTip() {
     ? tr("Opensky · Sharing screen and microphone")
     : tr("Opensky · Listening");
 }
+// Ran without the AI.
+const ranHere = (request) =>
+  !!request && (request.number !== undefined || isWorkflow(request.text));
 function finish(message, kind = "done") {
   clearThinkingBar();
   if (guard.unverified || guard.unverifiedClick) {
     kind = "notice";
     // It held the rest back, because the keys would have gone somewhere else.
-    const local =
-      lesson ||
-      request === null ||
-      (!request && voice) ||
-      (request && (request.number !== undefined || isWorkflow(request.text)));
-    if (local) request = null;
+    const here =
+      lesson || request === null || (!request && voice) || ranHere(request);
+    if (here) request = null;
     else if (request) request.inspect = true;
     message =
-      guard.lost && !local
+      guard.lost && !here
         ? paused(tr("Paused · The target changed. Ask again."))
-        : unsure(tr, guard.reason, !local);
+        : unsure(tr, guard.reason, !here);
   } else if (guard.unverifiedLaunch) {
     kind = "note";
     message = tr("Did that work?");
@@ -2732,6 +2756,16 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
             ? {
                 x: s.x ?? ((last.x - bounds.x) * 1000) / bounds.width,
                 y: s.y ?? ((last.y - bounds.y) * 1000) / bounds.height,
+                // The person's own, which can be in the pictures too.
+                mouse: ownPointer
+                  ? () => {
+                      const at = pointer.cursor();
+                      return {
+                        x: ((at.x - bounds.x) * 1000) / bounds.width,
+                        y: ((at.y - bounds.y) * 1000) / bounds.height,
+                      };
+                    }
+                  : undefined,
               }
             : null,
         own,
@@ -2874,7 +2908,12 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         return clicking(place);
       };
       if (p && pointerInput) {
-        await pointer.borrow(at, before.verify ?? check, send);
+        await pointer.borrow(
+          at,
+          before.verify ?? check,
+          send,
+          windows && a === "scroll" ? wheelRest : undefined,
+        );
         arrived = true;
       } else {
         await pointer.free(check);
@@ -3003,6 +3042,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       // These desktops deliver each key to the current window. Never
       // queue the rest of the text while a focus change could redirect it.
       const gap = 12;
+      await driver.letters?.(s.text);
       for (const character of s.text) {
         const start = performance.now();
         await checkKeys();
@@ -3058,6 +3098,9 @@ let chosen = "";
 function configured() {
   return Boolean(config.provider || availableKey(config, providerEnv));
 }
+// Whether the private AI needs long for a picture on this computer. It stays
+// true when the connection closes and opens again.
+const privatePace = { slow: false };
 function connect() {
   if (waylandOnly) throw Error(tr(localOnlyMessage));
   if (!configured())
@@ -3125,6 +3168,15 @@ function connect() {
       check();
     };
   }
+  // The AI can answer before its last click shows. Hide the bar as for any other
+  // picture, and look again.
+  async function lookLate(token) {
+    await hideThinkingBar();
+    if (token !== epoch || reviewing()) return;
+    prepare();
+    await settled;
+    if (token === epoch) await guard.late();
+  }
   function offerStop(token) {
     if (token !== epoch || !visibility?.parked) return;
     clearTimeout(thinkingTimer);
@@ -3139,7 +3191,14 @@ function connect() {
     provider: mode,
     model: modelSettings(config, providerEnv)[mode],
     ...(mode === "custom" ? { baseUrl: config.customBaseUrl } : {}),
-    ...(mode === "here" ? { server: () => onDevice.start() } : {}),
+    ...(mode === "here"
+      ? {
+          server: () => onDevice.start(),
+          pace: privatePace,
+          smaller: (frame) =>
+            jpeg(nativeImage.createFromDataURL(frame), 78, 1024),
+        }
+      : {}),
     speed: config.speed,
     selected: (model) => {
       chosen = model;
@@ -3227,19 +3286,26 @@ function connect() {
       if (token !== epoch) throw Error("Cancelled");
       return act(steps);
     },
-    // After doing something, a few words are enough. An answer stays open.
-    done: (message) =>
-      message.startsWith("Paused · ")
-        ? stop(message)
-        : // It ended without a word although a step is still missing.
-          guard.unfinished && /^done[.!]?$/i.test(message)
-          ? stop("Paused · The target changed. Ask again.")
-          : finish(
-              tr(message),
-              acted && message.length <= 48 && !/[\n?]/.test(message)
-                ? "done"
-                : "reply",
-            ),
+    done: (message) => {
+      if (message.startsWith("Paused · ")) return stop(message);
+      // It ended without a word although a step is still missing.
+      if (guard.unfinished && /^done[.!]?$/i.test(message))
+        return stop("Paused · The target changed. Ask again.");
+      // After doing something, a few words are enough. An answer stays open.
+      const end = () =>
+        finish(
+          tr(message),
+          acted && message.length <= 48 && !/[\n?]/.test(message)
+            ? "done"
+            : "reply",
+        );
+      // A workflow stopped at the step it couldn't confirm. That stays so.
+      if (!guard.uncertain || lesson || ranHere(request)) return end();
+      const token = epoch;
+      return lookLate(token)
+        .catch(() => {})
+        .then(() => token === epoch && end());
+    },
     // A door or a cough isn't a request that went wrong.
     missed: (brief) =>
       finish(brief ? "" : tr("Didn’t catch that. Try again?"), "missed"),
@@ -4064,7 +4130,9 @@ else
   app.whenReady().then(() => {
     startedAtLogin = login.launchedAtLogin();
     if (!waylandOnly) login.repair();
-    locale = language(app.getPreferredSystemLanguages()[0] || app.getLocale());
+    const systemLanguages = app.getPreferredSystemLanguages();
+    locale = language(systemLanguages[0] || app.getLocale());
+    expectLanguages(systemLanguages);
     configPath = path.join(app.getPath("userData"), "preferences.json");
     if (driver.gnome) {
       const file = path.join(app.getPath("userData"), "gnome-session");
@@ -4142,8 +4210,17 @@ else
         if (!setup?.coach?.isFocused()) noteWindow();
       });
     if (!waylandOnly) {
+      // Before the first connection, while the windows load.
+      trustSystem();
+      followSystemProxy(session.defaultSession);
+      // Somebody who comes back from their VPN program may have just turned it
+      // on or off. ChatGPT and live conversations don't ask before they connect.
+      const refresh = () => followProxy(provider());
+      refresh();
+      app.on("browser-window-focus", refresh);
       onDevice = new OnDevice({
         programs: packagedPrograms("llama"),
+        translated: windows && app.runningUnderARM64Translation,
         folder: path.join(app.getPath("userData"), "models"),
         changed: (state) => setup?.send("onDevice", state),
       });

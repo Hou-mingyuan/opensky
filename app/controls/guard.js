@@ -51,6 +51,22 @@ function needsReview(step) {
 const mutates = (s) =>
   s.action.includes("click") ||
   ["type", "press", "scroll", "open"].includes(s.action);
+// The result of a click, scroll or app change cannot be the picture used to
+// choose a subsequent point. So a plan runs up to that click, and the AI looks
+// again before it decides about the rest.
+function upToNextLook(steps) {
+  let changes = false;
+  const end = steps.findIndex((step) => {
+    if (changes && step.action.includes("click")) return true;
+    changes ||= mutates(step);
+    return false;
+  });
+  if (end < 0) return { steps };
+  return {
+    steps: steps.slice(0, end),
+    note: `Step ${end + 1} and later were not sent. A click needs a picture from after the last change. Inspect the new image and decide about the rest again.`,
+  };
+}
 function signature({ action, x, y, dy, text }, item) {
   if (action.includes("click")) {
     if (!item) {
@@ -243,6 +259,8 @@ class Guard {
     this.unverified = false;
     this.unverifiedClick = false;
     this.unverifiedLaunch = false;
+    // How to tell from a later picture that the last step worked after all.
+    this.awaited = null;
     this.lost = this.unseen = this.strayed = false;
     this.skipped = this.unplaced = this.answered = this.unfinished = false;
     this.looks = 0;
@@ -546,16 +564,8 @@ class Guard {
         this.lost = false;
         this.unverified = this.unseen;
         this.unverifiedClick &&= this.unseen;
-      } else if (
-        this.unverifiedClick &&
-        !this.unverified &&
-        this.observation &&
-        frame !== this.observation.frame &&
-        !this.patchMatches(this.observation.frame, frame, { action: "wait" })
-      ) {
-        // A result can appear after the click settled, on the next look.
-        this.unverifiedClick = false;
       }
+      this.notice(frame);
     }
     const current = (this.observation = {
       frame,
@@ -619,15 +629,9 @@ class Guard {
           capture.goal = null;
         }
       }
-      // The result of a click, scroll or app change cannot be the picture
-      // used to choose a subsequent point. Reject the entire plan up front.
-      let changed = false;
-      for (const step of steps) {
-        if (changed && step.action.includes("click"))
-          throw Error("Paused · Waiting for a new screen.");
-        changed ||= mutates(step);
-      }
-      return dispatch(steps, check, region);
+      const { steps: now, note } = upToNextLook(steps);
+      const result = await dispatch(now, check, region);
+      return note ? [result, note].filter(Boolean).join(" ") : result;
     };
     // The same click has a different ref on every image. Compare its point
     // locally for providers that suppress repeats, but dispatch the ref.
@@ -640,6 +644,40 @@ class Guard {
     };
     run.unsent = unsent;
     return run;
+  }
+  // An app can react after the time it was given. Its result still counts then.
+  notice(frame) {
+    const seen = !this.lost && this.awaited?.(frame);
+    if (!seen || (seen === "elsewhere" && this.unverified)) return;
+    this.awaited = this.reason = null;
+    this.unverified = this.unverifiedClick = this.unseen = false;
+    // After a click or a key, something else can have changed meanwhile. Only
+    // text or a scroll that is there for sure lets the AI do the same again.
+    if (seen === "certain") {
+      this.retry = null;
+      this.stalled = [];
+    }
+  }
+  // Whether nothing shows yet for the last step.
+  get uncertain() {
+    return !!this.awaited && !this.lost;
+  }
+  // The AI can finish before an app reacts. Give it one more second before
+  // saying that nobody can tell. This sends nothing.
+  async late() {
+    const { observation, signal } = this;
+    const until = performance.now() + 1000;
+    let last = null;
+    while (this.uncertain) {
+      const frame = await this.read();
+      if (signal.aborted || observation !== this.observation) return;
+      const seen = frame ? this.awaited(frame) : null;
+      // The bar can still be fading out of one picture. A result stays.
+      if (seen === "certain" || (seen && last)) this.notice(frame);
+      last = seen;
+      if (performance.now() >= until + (seen ? 200 : 0)) return;
+      if (this.uncertain) await this.delay(seen ? 120 : 200);
+    }
   }
   takeFrame() {
     const cached = this.cached;
@@ -1319,7 +1357,11 @@ class Guard {
       frame === earlier ||
       (local && this.patchMatches(earlier, frame, step)) ||
       (scrolling &&
-        !this.scrollChanged(earlier, frame, { ...scrolling, dy: step.dy })) ||
+        !this.scrollChanged(earlier, frame, {
+          ...scrolling,
+          mouse: scrolling.mouse?.(),
+          dy: step.dy,
+        })) ||
       (field && !this.leftText(earlier, frame, field, step.text));
     let frame = await next();
     let same = unchanged(frame);
@@ -1447,7 +1489,8 @@ class Guard {
     // or window meanwhile, and the text must not follow them there. If they can
     // have used a key for that, the whole window has to look as it did. What
     // changed late can be theirs too, or only the mouse pointer on X11.
-    let used = false;
+    let used = false,
+      disturbed = false;
     const landed = local && arrived && expected == null;
     if (still && landed && (same || hand?.keys)) {
       const from = await observation.focus;
@@ -1464,6 +1507,7 @@ class Guard {
       if (atFirst && theirs) {
         same = true;
         sent = false;
+        disturbed = true;
       }
     }
     // The next keys go where this click was, or where the last one was if this
@@ -1525,6 +1569,24 @@ class Guard {
     this.unverifiedClick =
       (this.unverified && local) ||
       (sent && !more && (frame === earlier || !turned()));
+    // Unless what they did can be the reason for it.
+    const now = this.hands();
+    this.awaited =
+      ((this.unseen && !unconfirmed) || this.unverifiedClick) &&
+      !disturbed &&
+      !this.strayed
+        ? (later) => {
+            if (opening && hand?.atApp?.() === false) return null;
+            if (scrolling || field) return unchanged(later) ? null : "certain";
+            // Their own click or key since then can be the reason too.
+            const { clicks, strokes } = this.hands();
+            if (clicks !== now.clicks || strokes !== now.strokes) return null;
+            if (local && !unchanged(later)) return "here";
+            if (this.patchMatches(earlier, later, { action: "wait" }))
+              return null;
+            return local ? "elsewhere" : "here";
+          }
+        : null;
     this.retry = (same && !anew) || unconfirmed ? this.attempt : null;
     this.retryPoint = unconfirmed ? signature(step) : null;
     if (this.unverified || this.unverifiedClick) {
@@ -1579,4 +1641,4 @@ class Guard {
       : changed;
   }
 }
-module.exports = { Guard, needsReview, mutates, needsFocus };
+module.exports = { Guard, needsReview, mutates, needsFocus, upToNextLook };

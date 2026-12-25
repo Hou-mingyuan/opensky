@@ -316,7 +316,10 @@ function reply(data, status = 200) {
 test("a stopped download continues where it was and is checked before use", async (t) => {
   const file = path.join(folder(t), "model");
   await assert.rejects(
-    download(item, file, { request: async () => reply(body.subarray(0, 100)) }),
+    download(item, file, {
+      delay: async () => {},
+      request: async () => reply(body.subarray(0, 100)),
+    }),
     { kind: "stopped" },
   );
   assert.equal(fs.existsSync(file), false);
@@ -329,6 +332,106 @@ test("a stopped download continues where it was and is checked before use", asyn
   });
   assert.equal(range, "bytes=100-");
   assert.deepEqual(fs.readFileSync(file), body);
+});
+
+test("a download carries on by itself after the connection drops", async (t) => {
+  const file = path.join(folder(t), "model");
+  const ranges = [],
+    waits = [];
+  // Every connection drops, and the server is away for a moment in between.
+  const answers = [
+    () => reply(body.subarray(0, 300)),
+    () => reply("busy", 503),
+    () => {
+      throw Error("offline");
+    },
+    () => reply(body.subarray(300, 700), 206),
+    () => reply(body.subarray(700), 206),
+  ];
+  await download(item, file, {
+    delay: async (ms) => waits.push(ms),
+    request: async (_, { headers }) => {
+      ranges.push(headers.Range);
+      return answers.shift()();
+    },
+  });
+  assert.deepEqual(fs.readFileSync(file), body);
+  assert.deepEqual(ranges, [
+    undefined,
+    "bytes=300-",
+    "bytes=300-",
+    "bytes=300-",
+    "bytes=700-",
+  ]);
+  // Something new arrived, so it starts over with the short wait.
+  assert.equal(waits[3], waits[0]);
+  assert(waits[0] < waits[1] && waits[1] < waits[2]);
+});
+
+test("a download gives up when nothing more arrives, and at once when nothing ever did", async (t) => {
+  for (const [first, kind, count] of [
+    [100, "stopped", 5],
+    [0, "stopped", 1],
+  ]) {
+    const file = path.join(folder(t), "model");
+    let calls = 0;
+    await assert.rejects(
+      download(item, file, {
+        delay: async () => {},
+        request: async () => {
+          if (++calls === 1 && first) return reply(body.subarray(0, first));
+          throw Error("offline");
+        },
+      }),
+      { kind },
+    );
+    assert.equal(calls, count);
+    assert.equal(fs.statSync(file + ".part").size, first);
+  }
+  // A refusal isn't a dropped connection.
+  let calls = 0;
+  await assert.rejects(
+    download(item, path.join(folder(t), "model"), {
+      delay: async () => {},
+      request: async () =>
+        ++calls === 1 ? reply(body.subarray(0, 100)) : reply("gone", 404),
+    }),
+    { kind: "failed" },
+  );
+  assert.equal(calls, 2);
+});
+
+test("a connection that keeps bringing next to nothing doesn't go on forever", async (t) => {
+  const file = path.join(folder(t), "model");
+  let calls = 0;
+  await assert.rejects(
+    download({ ...item, size: 1e6 }, file, {
+      delay: async () => {},
+      request: async () => {
+        calls++;
+        return reply(Buffer.alloc(10), calls === 1 ? 200 : 206);
+      },
+    }),
+    { kind: "stopped" },
+  );
+  assert.equal(calls, 5);
+});
+
+test("cancelling while a download waits to carry on ends it", async (t) => {
+  const controller = new AbortController();
+  let calls = 0;
+  const file = path.join(folder(t), "model");
+  const running = download(item, file, {
+    signal: controller.signal,
+    request: async () => {
+      calls++;
+      setTimeout(() => controller.abort(), 20);
+      return reply(body.subarray(0, 100));
+    },
+  });
+  await assert.rejects(running, { kind: "cancelled" });
+  assert.equal(calls, 1);
+  assert.equal(fs.statSync(file + ".part").size, 100);
 });
 
 test("a changed download is thrown away, and cancelling keeps what arrived", async (t) => {
@@ -391,15 +494,27 @@ test("only the expected program leaves the ChatGPT connector's package", async (
   assert.equal(fs.existsSync(path.join(dir, "../outside")), false);
   fs.writeFileSync(archive, tar([["package/other", Buffer.from("x")]]));
   await assert.rejects(extract(archive, wanted, output), { kind: "changed" });
+  // A full disk is no trouble with the connection. Nothing half-written stays.
+  fs.writeFileSync(archive, tar([[wanted, Buffer.from("program")]]));
+  fs.rmSync(output, { force: true });
+  t.mock.method(fs, "writeSync", () => {
+    throw Object.assign(Error("no space left on device"), { code: "ENOSPC" });
+  });
+  await assert.rejects(extract(archive, wanted, output), { kind: "space" });
+  assert.deepEqual(fs.readdirSync(path.dirname(output)), [
+    path.basename(archive),
+  ]);
 });
 
-// Only the network is replaced. Exercise the installer on both package layouts.
+// Only the network is replaced. Exercise the installer on every package layout.
 for (const [platform, arch, target, ext] of [
   ["win32", "x64", "x86_64-pc-windows-msvc", ".exe"],
   ["darwin", "arm64", "aarch64-apple-darwin", ""],
+  ["linux", "x64", "x86_64-unknown-linux-musl", ""],
+  ["linux", "arm64", "aarch64-unknown-linux-musl", ""],
 ])
   test(
-    platform + " connector installs and repairs the desktop host",
+    platform + "-" + arch + " connector installs and repairs the desktop host",
     async (t) => {
       const dir = folder(t);
       const cli = "codex" + ext,
@@ -491,6 +606,7 @@ test("a stopped model download says so and keeps its place", async (t) => {
     folder: folder(t),
     server: { available: () => true, close() {} },
     changed: ({ state, done }) => states.push([state, done]),
+    delay: async () => {},
     request: async (url) => {
       assert.match(url, /^https:\/\/huggingface\.co\/Qwen\//);
       const response = new Response(Buffer.alloc(50));
@@ -509,9 +625,11 @@ test("cancelling the local model waits for cleanup and resumes the same file", a
   const device = new OnDevice({
     folder: folder(t),
     server: { available: () => true },
+    delay: async () => {},
     request: async (_, { headers, signal }) => {
       ranges.push(headers.Range);
-      if (headers.Range) return reply(body.subarray(50, 80), 206);
+      if (ranges.length === 2) return reply(body.subarray(50, 80), 206);
+      if (headers.Range) return reply("gone", 404);
       return {
         status: 200,
         body: (async function* () {
@@ -531,7 +649,7 @@ test("cancelling the local model waits for cleanup and resumes the same file", a
   assert.equal(device.state().state, "idle");
   assert.equal(device.state().done, 50);
   await device.download();
-  assert.deepEqual(ranges, [undefined, "bytes=50-"]);
+  assert.deepEqual(ranges, [undefined, "bytes=50-", "bytes=80-"]);
   assert.equal(device.state().done, 80);
 });
 
@@ -624,6 +742,12 @@ test("every problem names a way forward", () => {
     ["Check your microphone", "openai", "microphone", "mic"],
     ["Allow Accessibility in Settings", "openai", "access", "setup:access"],
     ["Sign in with ChatGPT", "chatgpt", "signedOut", "setup:chatgpt"],
+    [
+      "This model needs a newer Codex CLI. Update Codex and try again.",
+      "chatgpt",
+      "outdated",
+      "setup:chatgpt",
+    ],
     ["usage limit reached", "chatgpt", "limit", "setup:ai"],
     ["Check your OpenAI API key.", "openai", "key", "setup:key"],
     ["fetch failed", "openai", "offline", "retry"],
