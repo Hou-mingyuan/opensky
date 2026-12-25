@@ -211,10 +211,10 @@ test("only the click on Allow is free while a question is open", async () => {
     });
     return desk.look().then(() => desk.guard.before(type, fine));
   };
-  await ask(1, "click");
+  await ask(1, { clicks: 1 });
   await ask(0, true);
   // One more click than the one on Allow, or a click and then the keys.
-  await assert.rejects(ask(2, "click"), /target changed/);
+  await assert.rejects(ask(2, { clicks: 1 }), /target changed/);
   await assert.rejects(ask(1, true), /target changed/);
   // So can a shortcut, such as the one for the next chat.
   const press = (strokes, answer) => {
@@ -222,16 +222,19 @@ test("only the click on Allow is free while a question is open", async () => {
       time: { review: true },
       approve: (desk) => {
         desk.strokes += strokes;
-        if (answer === "click") desk.clicks++;
+        desk.clicks += answer.clicks ?? 0;
         desk.draw("video", 90);
         return answer;
       },
     });
     return desk.look().then(() => desk.guard.before(type, fine));
   };
-  await press(1, "keys");
-  await assert.rejects(press(2, "keys"), /target changed/);
-  await assert.rejects(press(1, "click"), /target changed/);
+  await press(1, { strokes: 1 });
+  // The keys also turn the pages of a long text.
+  await press(3, { strokes: 3 });
+  await press(2, { strokes: 2, clicks: 1 });
+  await assert.rejects(press(2, { strokes: 1 }), /target changed/);
+  await assert.rejects(press(1, { clicks: 1 }), /target changed/);
   await assert.rejects(press(1, true), /target changed/);
   // Nobody counted, such as on Linux. Then the whole window has to match.
   await assert.rejects(ask(null, true), /target changed/);

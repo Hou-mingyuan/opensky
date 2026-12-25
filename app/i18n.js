@@ -771,6 +771,8 @@ const korean = {
   "{keys} allows. Esc cancels.": "{keys} 키로 허용하고 Esc 키로 취소합니다.",
   "Waiting for you": "응답을 기다리는 중",
   "Scroll to the end first": "먼저 끝까지 스크롤하세요",
+  "Scroll to the end first, or press {keys}":
+    "먼저 끝까지 스크롤하거나 {keys}을(를) 누르세요",
   "Starting voice…": "음성 인식 시작 중…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
@@ -1642,6 +1644,7 @@ const simplifiedChinese = {
   "{keys} allows. Esc cancels.": "按 {keys} 允许，按 Esc 取消。",
   "Waiting for you": "等待你的回应",
   "Scroll to the end first": "请先滚动到末尾",
+  "Scroll to the end first, or press {keys}": "请先滚动到末尾，或按 {keys}",
   "Starting voice…": "正在启动语音识别…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
@@ -2572,6 +2575,7 @@ const traditionalChinese = {
   "{keys} allows. Esc cancels.": "按 {keys} 允許，按 Esc 取消。",
   "Waiting for you": "正在等你回應",
   "Scroll to the end first": "請先捲動到最後",
+  "Scroll to the end first, or press {keys}": "請先捲動到最後，或按 {keys}",
   "Starting voice…": "正在啟動語音辨識…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":

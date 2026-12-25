@@ -591,7 +591,7 @@ const guard = new Guard({
   read: () => media("frame"),
   front: frontApp,
   approve: async (proposal) => {
-    let keyboard = false,
+    let pressed = 0,
       clicked = false,
       touched = false;
     const spoken = await canHearAnswer(proposal.signal);
@@ -626,7 +626,7 @@ const guard = new Guard({
           clicked = allow;
         },
         onShortcut: () => {
-          keyboard = true;
+          pressed++;
         },
       });
       // Only a click in the question moves the keyboard. After a timeout the
@@ -642,14 +642,14 @@ const guard = new Guard({
       // Also when the question couldn't be shown.
       front?.stop();
     }
-    if (allowed && keyboard && driver.waitForApprovalRelease)
+    if (allowed && pressed && driver.waitForApprovalRelease)
       await waitKeys(driver.waitForApprovalRelease, {
         signal: proposal.signal,
       });
     // The click on Allow belongs to the review. Subsequent input still pauses.
     if (allowed && driver.gnome && !proposal.signal.aborted)
       await driver.reviewed();
-    return allowed && (clicked ? "click" : keyboard ? "keys" : true);
+    return allowed && { clicks: +clicked, strokes: pressed };
   },
   clicks: () => driver.clicks?.(),
   strokes: () => driver.strokes?.(),

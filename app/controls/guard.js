@@ -801,7 +801,7 @@ class Guard {
     const app = review && !background ? this.front() : null;
     const kind = review ? cost(step, { item, app }) : null;
     // Clicking Allow, or pressing its shortcut, is the person's doing too, but
-    // it changes nothing else.
+    // it changes nothing else. A long text takes a few presses.
     let allowed;
     if (review && (requireReview || this.asks(step, item, kind))) {
       const typed = this.typed;
@@ -860,11 +860,11 @@ class Guard {
         }
         signal.throwIfAborted();
         // Where nobody counts, such as on Linux, it may have happened.
-        const did = (what, own) =>
+        const did = (what) =>
           at?.[what] == null ||
           seen[what] == null ||
-          at[what] - seen[what] > +(allowed === own);
-        const touched = did("clicks", "click") || did("strokes", "keys");
+          at[what] - seen[what] > (allowed?.[what] ?? 0);
+        const touched = did("clicks") || did("strokes");
         area = keyArea(seen, at, touched);
         if (area === false) stale();
         // They can go on to another box that looks the same. If the app doesn't
