@@ -7,6 +7,7 @@ const { createRequire } = require("node:module");
 const { compileFunction } = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { setImmediate: tick } = require("node:timers/promises");
+const { trouble } = require("../app/trouble");
 
 function loadCommand(t, Client, driver = {}, cursor, options = {}) {
   const ipcMain = new EventEmitter();
@@ -124,6 +125,7 @@ function loadCommand(t, Client, driver = {}, cursor, options = {}) {
       if (name === "release") options.release?.();
       if (name === "media" && options.media) {
         const frame = options.media(data);
+        if (frame === "no answer") return;
         queueMicrotask(() =>
           ipcMain.emit(
             "result",
@@ -259,6 +261,41 @@ test("a late typed command failure cannot stop its replacement", async (t) => {
   assert.deepEqual(errors, ["current", "current after restart"]);
 });
 
+test("a screen that doesn’t answer isn’t blamed on the AI or the internet", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let asked = 0;
+  const errors = [];
+  class Client {
+    constructor(_, { frame }) {
+      this.frame = frame;
+    }
+    ask() {
+      return this.frame();
+    }
+    fail(message) {
+      errors.push(message);
+    }
+    close() {}
+  }
+  const command = loadCommand(t, Client, {}, () => ({ x: 0, y: 0 }), {
+    media: () => (asked++, "no answer"),
+  });
+  const request = command({}, "Describe this picture");
+  while (!asked) {
+    await tick();
+    t.mock.timers.tick(100);
+  }
+  t.mock.timers.tick(25000);
+  await request;
+  const tr = (words) => words;
+  for (const connection of ["chatgpt", "google", "ollama", "custom"]) {
+    const page = trouble(errors[0], { connection, platform: "darwin", tr });
+    assert.equal(page.id, "other", connection);
+    assert.equal(page.text, "Opensky couldn’t see the screen.");
+    assert.equal(page.right.act, "retry");
+  }
+  command.stop();
+});
 test("AIs that button names don’t help never get them, whatever was saved", async (t) => {
   for (const [provider, shared] of [
     ["chatgpt", true],
