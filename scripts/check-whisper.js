@@ -15,7 +15,11 @@ const spokenWorkflow = require("./spoken-workflow");
 
 const sample = {
   // President Kennedy's inaugural address, from the pinned whisper.cpp source.
-  url: "https://raw.githubusercontent.com/ggml-org/whisper.cpp/96ec4d9823e9d0211944172da35f9f29134af990/samples/jfk.wav",
+  // GitHub turns shared test machines away at times, so there are two hosts.
+  urls: [
+    "https://raw.githubusercontent.com/ggml-org/whisper.cpp/96ec4d9823e9d0211944172da35f9f29134af990/samples/jfk.wav",
+    "https://cdn.jsdelivr.net/gh/ggml-org/whisper.cpp@96ec4d9823e9d0211944172da35f9f29134af990/samples/jfk.wav",
+  ],
   sha256: "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
 };
 const folder = path.resolve(
@@ -27,12 +31,11 @@ const folder = path.resolve(
     ),
 );
 
-// The host is busy at times and sends an error page instead. Only the pinned
-// bytes are ever used.
+// Only the pinned bytes are ever used, whoever sends them.
 async function recording() {
   for (let attempt = 1; ; attempt++)
     try {
-      const res = await fetch(sample.url);
+      const res = await fetch(sample.urls[(attempt - 1) % 2]);
       assert.ok(res.ok, "The host of the recording answered " + res.status);
       const data = Buffer.from(await res.arrayBuffer());
       const digest = createHash("sha256").update(data).digest("hex");
