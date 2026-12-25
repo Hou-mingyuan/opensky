@@ -2912,8 +2912,12 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         await delay(35);
       if (a.includes("click") && !localOnly) {
         await guard.recheck(before, s);
-        if (mac && (await bringForward(at, { signal, delay })))
-          await guard.cameForward(before, s);
+        if (mac) {
+          // Nothing comes forward while they are dragging.
+          await pointer.free(before.verify ?? check);
+          if (await bringForward(at, { signal, delay }))
+            await guard.cameForward(before, s);
+        }
       }
       const send = (place) => {
         checkCapture?.();
