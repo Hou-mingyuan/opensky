@@ -231,6 +231,9 @@ class ChatCompletions {
         );
         if (turn.signal.aborted) return;
         if (!message) throw Error("No response from " + label + ".");
+        // DeepSeek refuses a request with tools if an earlier answer comes back
+        // without the thoughts it sent along, also one that Opensky wrote.
+        if (message.reasoning_content) this.thinks = true;
         if (!message.tool_calls?.length) {
           if (typeof message.content !== "string" || !message.content.trim())
             throw Error("No answer from this model.");
@@ -344,15 +347,14 @@ class ChatCompletions {
     );
   }
   remember(text, answer, reasoning) {
-    // Thinking models expect earlier reasoning_content to be replayed while
-    // tools are offered, so keep it when the server sent one.
-    const thought = {};
-    if (typeof reasoning === "string" && reasoning.trim())
-      thought.reasoning_content = reasoning;
     this.history = [
       ...this.history,
       { role: "user", content: text || "Previous spoken request" },
-      { role: "assistant", content: answer, ...thought },
+      {
+        role: "assistant",
+        content: answer,
+        ...(this.thinks && { reasoning_content: reasoning ?? "" }),
+      },
     ].slice(-8);
   }
   interrupt() {

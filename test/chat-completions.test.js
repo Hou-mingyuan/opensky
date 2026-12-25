@@ -591,6 +591,35 @@ test("history replays reasoning_content from thinking models between tasks", asy
   assert.equal(replayed.reasoning_content, "The user wants Notepad again.");
 });
 
+test("a stopped request keeps a thinking model's conversation complete", async () => {
+  let asked = 0,
+    sent;
+  const client = makeClient(async (_, { body }) => {
+    sent = JSON.parse(body).messages;
+    if (++asked === 2) client.interrupt();
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "Done.",
+            reasoning_content: "Thought " + asked,
+          },
+        },
+      ],
+    });
+  }, []);
+  client.done = client.cancel = () => {};
+  for (const text of ["Open Notes.", "Close it.", "Open it again."])
+    await client.ask(text);
+  assert.deepEqual(
+    sent
+      .filter(({ role }) => role === "assistant")
+      .map((message) => message.reasoning_content),
+    ["Thought 1", ""],
+  );
+});
+
 test("remembered history without reasoning_content keeps its exact shape", async () => {
   const sent = [];
   const client = makeClient(async (_, { body }) => {
