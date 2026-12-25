@@ -7,7 +7,6 @@ const { createRequire } = require("node:module");
 const { compileFunction } = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { setImmediate: tick } = require("node:timers/promises");
-const { trouble } = require("../app/trouble");
 
 function loadCommand(t, Client, driver = {}, cursor, options = {}) {
   const ipcMain = new EventEmitter();
@@ -262,6 +261,7 @@ test("a late typed command failure cannot stop its replacement", async (t) => {
 });
 
 test("a screen that doesn’t answer isn’t blamed on the AI or the internet", async (t) => {
+  const { trouble } = require("../app/trouble");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let asked = 0;
   const errors = [];
