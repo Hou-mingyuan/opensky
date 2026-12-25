@@ -511,7 +511,7 @@ Opensky understands many short requests by itself. They run at once, don’t nee
 
 ## Separate browser window
 
-Type `open browser https://example.org/` to open a site in its own window. Type `close browser` or close the window to clear its session. The shorter `open browser` still launches your usual browser. A site can act on what you enter immediately. Keep private links, passwords and payment information out of these commands. [Examples and limitations](docs/browser.md)
+Type `open browser https://example.org/` to open a site in its own window. Type `close browser` or close the window to clear its session. The shorter `open browser` still launches your usual browser, also in another language, such as “Browser öffnen”. A site can act on what you enter immediately. Keep private links, passwords and payment information out of these commands. [Examples and limitations](docs/browser.md)
 
 | Rule | What must stay true |
 | --- | --- |
