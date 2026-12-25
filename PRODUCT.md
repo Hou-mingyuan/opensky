@@ -1006,6 +1006,7 @@ Things go wrong: the internet drops, a key expires, a plan runs out. Opensky say
 | Your Codex is too old for the ChatGPT model | Let Opensky add its own copy |
 | Your server doesn’t answer, or answers with an error of its own | Try again, or use another AI |
 | The model on your computer stopped | Try again, or use another AI |
+| Opensky couldn’t see your screen | Try again. It isn’t shown as a problem with your AI or the internet |
 | A click changed nothing | Look again |
 | Windows blocked part or all of a step | Check the result and finish the step before you choose **Carry on** |
 

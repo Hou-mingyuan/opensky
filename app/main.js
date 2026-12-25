@@ -2183,8 +2183,9 @@ async function captureMedia(kind, arg) {
   }
   return new Promise((resolve, reject) => {
     const id = ++requestId;
+    // Don't say that it timed out. That would read like a lost connection.
     const timer = setTimeout(
-      () => requests.get(id)?.(null, "Screen capture timed out."),
+      () => requests.get(id)?.(null, "Opensky couldn’t see the screen."),
       25000,
     );
     requests.set(id, (value, error) => {
