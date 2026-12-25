@@ -787,6 +787,10 @@ const korean = {
   "Paused · The target changed. Ask again.":
     "일시 중지 · 대상이 변경되었습니다. 다시 요청하세요.",
   "Paused. Ask to continue.": "일시 중지됨. 계속하려면 요청하세요.",
+  "Paused a repeated action. Ask to continue.":
+    "반복되는 동작을 일시 중지했습니다. 계속하려면 요청하세요.",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "일시 중지 · 시간이 오래 걸리고 있습니다. 화면을 확인하고 잘 진행되고 있으면 계속하세요.",
   "Paused · GNOME couldn’t confirm your keyboard layout.":
     "일시 중지 · GNOME에서 키보드 배열을 확인할 수 없습니다.",
 
@@ -1652,6 +1656,10 @@ const simplifiedChinese = {
   "Paused · The target changed. Ask again.":
     "已暂停 · 目标已改变，请重新发出指令。",
   "Paused. Ask to continue.": "已暂停。如需继续，请告诉我。",
+  "Paused a repeated action. Ask to continue.":
+    "已暂停重复的操作。如需继续，请告诉我。",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "已暂停 · 这个任务用时较长。请查看屏幕，如果进展顺利，请选择“继续”。",
   "Paused · GNOME couldn’t confirm your keyboard layout.":
     "已暂停 · GNOME 无法确认当前的键盘布局。",
 
@@ -2578,6 +2586,10 @@ const traditionalChinese = {
   "Paused · The target changed. Ask again.":
     "已暫停 · 目標已變更，請重新發出指令。",
   "Paused. Ask to continue.": "已暫停。如需繼續，請告訴我。",
+  "Paused a repeated action. Ask to continue.":
+    "已暫停重複的操作。如需繼續，請告訴我。",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "已暫停 · 這項工作需要較長時間。請查看螢幕，如果進展順利，請選擇「繼續」。",
   "Paused · GNOME couldn’t confirm your keyboard layout.":
     "已暫停 · GNOME 無法確認目前的鍵盤配置。",
 

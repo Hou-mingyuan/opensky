@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { CustomGateway } = require("../app/vercel");
 const { translate } = require("../app/i18n");
+const { longPause } = require("../app/commands");
 
 function makeClient(request, errors) {
   return new CustomGateway(
@@ -527,7 +528,7 @@ test("an AI that does the same thing over and over is stopped", async () => {
     client.done = (text) => done.push(text);
     await client.ask("Add milk and bananas to my cart");
     assert.equal(acted.length, runs);
-    if (runs === 20) assert.deepEqual(errors, ["Paused after 20 steps."]);
+    if (runs === 20) assert.deepEqual(errors, [longPause]);
     else {
       assert.deepEqual(errors, []);
       assert.match(done[0], unsure);

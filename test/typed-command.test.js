@@ -7,6 +7,7 @@ const { createRequire } = require("node:module");
 const { compileFunction } = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { setImmediate: tick } = require("node:timers/promises");
+const { longPause } = require("../app/commands");
 
 function loadCommand(t, Client, driver = {}, cursor, options = {}) {
   const ipcMain = new EventEmitter();
@@ -171,6 +172,7 @@ function loadCommand(t, Client, driver = {}, cursor, options = {}) {
         config = fakeBar.options.config;
         guard.observe = async (_, share) => (share ? "names" : "");
         fakeBar.settings = settings;
+        fakeBar.stepped = () => (acted = true);
       }
       fakeBar.uncertain = () => {
         guard.unverified = true;
@@ -289,6 +291,66 @@ test("AIs that button names don’t help never get them, whatever was saved", as
       assert.deepEqual([controlNames, shown], [shared, on], provider);
       command.stop();
     }
+});
+
+test("a request that takes long pauses and carries on where it was", async (t) => {
+  const asked = [];
+  class Client {
+    constructor(_, callbacks) {
+      Object.assign(this, callbacks);
+    }
+    async ask(text) {
+      asked.push(text);
+      this.error(longPause);
+    }
+    close() {}
+    interrupt() {}
+  }
+  const command = loadCommand(t, Client, {}, () => ({ x: 0, y: 0 }));
+  await command({}, "Fill in the list");
+  const { kind, notice } = command.last();
+  assert.equal(kind, "notice");
+  assert.equal(notice.title, "Paused");
+  assert.equal(
+    notice.text,
+    "This is taking a while. Check the screen, then carry on if it’s going well.",
+  );
+  assert.deepEqual(
+    [notice.left, notice.right],
+    [
+      { label: "Stop", act: "dismiss" },
+      { label: "Carry on", act: "carry" },
+    ],
+  );
+  // It mustn't start over. Half of the list is already there.
+  await command.next("carry");
+  assert.match(asked[1], /^Carry on with this request.*Fill in the list$/);
+  command.stop();
+});
+
+test("a pause never looks like a finished request", async (t) => {
+  for (const message of [
+    "Paused. Ask to continue.",
+    "Paused a repeated action. Ask to continue.",
+  ]) {
+    class Client {
+      constructor(_, callbacks) {
+        this.done = callbacks.done;
+      }
+      async ask() {
+        command.bar.stepped();
+        this.done(message);
+      }
+      close() {}
+    }
+    const command = loadCommand(t, Client, {}, () => ({ x: 0, y: 0 }), {
+      config: { provider: "gemini" },
+    });
+    await command({}, "Fill in the list");
+    const { kind, text } = command.last();
+    command.stop();
+    assert.deepEqual([kind, text], ["reply", message]);
+  }
 });
 
 test("only a held Enter waits and takeover prevents dispatch", async (t) => {
