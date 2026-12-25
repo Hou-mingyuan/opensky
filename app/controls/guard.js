@@ -1395,6 +1395,15 @@ class Guard {
       target?.control?.role === "tab" &&
       target.control.state === false;
     const turned = () => !this.patchMatches(earlier, frame, { action: "wait" });
+    // Keys can take a moment to show, such as the first shortcut after an app
+    // starts. Giving up too early would drop the steps that come after them.
+    // Where nobody counts the person's clicks, a late change could be theirs.
+    const late =
+      same &&
+      !!following &&
+      ["press", "type"].includes(step.action) &&
+      !field &&
+      hand?.clicks != null;
     let at = null,
       waiting = false;
     if (
@@ -1402,7 +1411,7 @@ class Guard {
       (looking ||
         scrolling ||
         field ||
-        (local ? arrived || !same : opening || (!same && compared)))
+        (local ? arrived || !same : opening || late || (!same && compared)))
     ) {
       const before = opening ? await observation.focus : null;
       // An app can take seconds to open the first time. What follows is for it,
@@ -1425,7 +1434,9 @@ class Guard {
           ? [6, 1200]
           : looking
             ? [5, 1000]
-            : [4, 800];
+            : late
+              ? [7, 900]
+              : [4, 800];
       const until = performance.now() + limit;
       signal.throwIfAborted();
       at = await this.focused();
@@ -1462,7 +1473,7 @@ class Guard {
         quiet = calm ? quiet + 1 : 0;
         const done = looking
           ? moved || i > 2
-          : !early && ((!same && !waiting) || i > (opening ? 4 : 1));
+          : !early && ((!same && !waiting) || i > (opening || late ? 4 : 1));
         if (!switchingTab && done && quiet >= (opening || looking ? 2 : 1))
           break;
         if (performance.now() >= until + (early ? patience : 0)) break;
