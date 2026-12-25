@@ -2,6 +2,8 @@
 
 **On a Mac or Windows PC, choose Keep it on this Mac or this PC in setup.** Opensky downloads a vision model once, 1.9 GB, and runs it together with the speech recognition that’s already included. There’s nothing else to install, no account, no API key and no charge. After that it works with the internet disconnected.
 
+On Windows the private AI runs on the processor, not the graphics card, so it needs more time than on a Mac. A PC with an ARM processor uses the same download, which includes ARM programs for both. If it seems stuck, type `open Notepad`. That runs without an AI. If it works, wait for the AI’s first answer, because loading the model takes longest.
+
 The rest of this page is for Linux, or for running a model of your own with **Ollama**, [MonstarX Studio](https://github.com/saadkamal/monstarx-studio) or **Rapid-MLX**. Those servers run separately from Opensky. Choose one and connect it with **Connect your own server**.
 
 ## Ollama

@@ -27,10 +27,25 @@ const folder = path.resolve(
     ),
 );
 
+// The host is busy at times and sends an error page instead. Only the pinned
+// bytes are ever used.
+async function recording() {
+  for (let attempt = 1; ; attempt++)
+    try {
+      const res = await fetch(sample.url);
+      assert.ok(res.ok, "The host of the recording answered " + res.status);
+      const data = Buffer.from(await res.arrayBuffer());
+      const digest = createHash("sha256").update(data).digest("hex");
+      assert.equal(digest, sample.sha256);
+      return data;
+    } catch (error) {
+      if (attempt === 4) throw error;
+      await delay(attempt * 5000);
+    }
+}
+
 async function main() {
-  const res = await fetch(sample.url);
-  const data = Buffer.from(await res.arrayBuffer());
-  assert.equal(createHash("sha256").update(data).digest("hex"), sample.sha256);
+  const data = await recording();
   const clip = "data:audio/wav;base64," + data.toString("base64");
   const stop = wave(
     readFileSync(path.join(__dirname, "../test/fixtures/stop-listening.pcm")),
