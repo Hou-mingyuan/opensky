@@ -343,8 +343,10 @@ const tool = {
             effect: {
               type: "string",
               enum: effects,
+              // Small models picked “pay” for a pause button and “agree” for a
+              // tab until none came first, with examples of its own.
               description:
-                "What this step itself causes. pay: buys, books or orders. delete: removes anything. send: sends, posts, publishes or shares. move: moves or renames files. run: runs a command. agree: accepts terms, installs or grants access. Otherwise none. Opensky asks the person first.",
+                "What this step itself causes. none: anything that isn't listed here, such as opening, playing, choosing or typing. pay: spends money, such as buying, booking, ordering or subscribing. delete: removes anything. send: sends, posts, publishes or shares. move: moves or renames files. run: runs a command or a script. agree: accepts terms, installs or grants access. Opensky asks the person first, except for none.",
             },
           },
         },
