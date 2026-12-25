@@ -379,6 +379,12 @@ class InvalidEffect extends InvalidPlan {
   }
 }
 class UnsupportedCommand extends InvalidPlan {}
+// A close-up only reads the screen, so asking again is safe.
+class InvalidCloseup extends InvalidPlan {
+  constructor(hint) {
+    super("Invalid region", hint);
+  }
+}
 
 // Each call needs its own picture. If several come at once, the first one runs,
 // and the AI hears this about the others.
@@ -551,6 +557,7 @@ module.exports = {
   InvalidStepCount,
   InvalidEffect,
   UnsupportedCommand,
+  InvalidCloseup,
   oneAtATime,
   openHint,
   shortcutHint,
