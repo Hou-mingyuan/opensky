@@ -10,6 +10,8 @@ const {
   LocalCommands,
   oneAtATime,
   repeats,
+  maxRounds,
+  longPause,
 } = require("./commands");
 const { View, desktopTool } = require("./zoom");
 
@@ -168,7 +170,7 @@ class ChatCompletions {
       const view = new View(this);
       const past = [];
       let box, correctionRound;
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < maxRounds; i++) {
         // A correction keeps the original screen binding and input baseline.
         if (i !== correctionRound) this.arm();
         if (!dialogue && i !== correctionRound) {
@@ -308,7 +310,7 @@ class ChatCompletions {
           })),
         );
       }
-      throw Error("Paused after 20 steps.");
+      throw Error(longPause);
     } catch (e) {
       if (turn.signal.aborted) return;
       this.fail(

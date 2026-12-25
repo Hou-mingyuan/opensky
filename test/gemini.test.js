@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { setImmediate: flush } = require("node:timers/promises");
 const { Gemini } = require("../app/gemini");
+const { longPause } = require("../app/commands");
 const { upToNextLook } = require("../app/controls/guard");
 const { trouble } = require("../app/trouble");
 const { translate } = require("../app/i18n");
@@ -1610,4 +1611,24 @@ test("a lost answer to a spoken request is asked for again, but noise isn't", as
   await flush();
   assert.deepEqual(bound, [red], "The click belongs to the newer picture");
   assert.deepEqual([missed, answers, errors], [[true], [], []]);
+});
+
+test("Gemini pauses after 20 rounds instead of calling it a failure", async (t) => {
+  const { bot, actions, errors } = setup(t);
+  const ws = await start(bot);
+  await bot.ask("Play the game");
+  for (let i = 0; i <= 20; i++) {
+    const steps = [{ action: "click", effect: "none", x: i, y: 5 }];
+    ws.message({
+      toolCall: {
+        functionCalls: [{ ...call, id: "call-" + i, args: { steps } }],
+      },
+    });
+    await flush();
+    await flush();
+    ws.message({ serverContent: { turnComplete: true } });
+    await flush();
+  }
+  assert.equal(actions.length, 20);
+  assert.deepEqual(errors, [longPause]);
 });

@@ -3299,7 +3299,7 @@ function connect() {
       const end = () =>
         finish(
           tr(message),
-          acted && message.length <= 48 && !/[\n?]/.test(message)
+          acted && message.length <= 48 && !/[\n?]|^Paused\b/.test(message)
             ? "done"
             : "reply",
         );

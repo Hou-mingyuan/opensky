@@ -6,6 +6,8 @@ const {
   modelTool,
   modelSteps,
   oneAtATime,
+  maxRounds,
+  longPause,
 } = require("./commands");
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
@@ -532,7 +534,7 @@ class Gemini {
     if (single && turn.pending) return;
     // It can also send the next call while the first one still runs. The result
     // of the first one brings the new picture.
-    if (turn.pending && this.bind && turn.rounds + calls.length <= 20) {
+    if (turn.pending && this.bind && turn.rounds + calls.length <= maxRounds) {
       const early = calls.filter(({ id }) => id && !this.seen.has(id));
       turn.rounds += early.length;
       for (const { id } of early) this.seen.add(id);
@@ -545,8 +547,8 @@ class Gemini {
         this.send(message);
       return;
     }
-    if (turn.pending || turn.rounds + calls.length > 20)
-      throw Error("Paused. Ask to continue.");
+    if (turn.pending) throw Error("Paused. Ask to continue.");
+    if (turn.rounds + calls.length > maxRounds) throw Error(longPause);
     const ids = new Set();
     const batches = calls.map((c) => {
       if (
