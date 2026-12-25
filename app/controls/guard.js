@@ -1211,7 +1211,23 @@ class Guard {
         throw Error("Paused · You took control");
     };
   }
-  async recheck(before, step) {
+  // Opensky just brought the window at this place forward. That can uncover more
+  // of it, so an ordinary click compares only what's right at the pointer. If
+  // that changed as well, the AI can look again: this window is in use now.
+  async cameForward(before, step) {
+    const focus = await this.focused();
+    this.signal.throwIfAborted();
+    if (this.observation) this.observation.focus = focus;
+    let area = null;
+    if (before.place?.ordinary && step.x != null) {
+      const { width, height } = this.bounds();
+      const w = (40 * 1000) / width,
+        h = (24 * 1000) / height;
+      area = { x: step.x - w / 2, y: step.y - h / 2, w, h };
+    }
+    await this.recheck({ ...before, focus: null }, step, area);
+  }
+  async recheck(before, step, area) {
     const { target, frame, unanswered } = before;
     const { signal } = this;
     if (before.verify) await before.verify();
@@ -1238,7 +1254,7 @@ class Guard {
     const now = await this.read();
     signal.throwIfAborted();
     if (
-      !this.patchMatches(frame, now, step) &&
+      !this.patchMatches(frame, now, step, area) &&
       !(await this.lively(before, step, now))
     ) {
       if (same === "late") stale();

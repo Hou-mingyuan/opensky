@@ -69,6 +69,7 @@ function desktop(platform, client, extra = {}, wait = async () => {}, app) {
       },
     },
     "./native": driver,
+    "./controls/forward-mac": { bringForward: async () => false },
     "./controls/window-mac": {
       windows: () =>
         "windows" in state ? state.windows : [{ frame: state.foreground }],

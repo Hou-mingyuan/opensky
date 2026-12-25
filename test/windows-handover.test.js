@@ -226,6 +226,7 @@ function desktop(t, { locale = "en", gap = 8, access } = {}) {
           run: async (op, args) => state[op]?.(args) ?? null,
         },
     },
+    "./controls/forward-mac": { bringForward: async () => false },
     "./controls/front": {
       ...require("../app/controls/front"),
       frontApp: () =>
