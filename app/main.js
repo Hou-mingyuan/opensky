@@ -2867,6 +2867,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (a === "move") return guard.hover(s, before);
       const feedback = await guard.after(s, steps[index + 1], {
         arrived,
+        handed: !!before.pressed,
         settle: true,
         hand,
         target: before.target,

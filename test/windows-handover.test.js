@@ -239,7 +239,7 @@ function desktop(t, { locale = "en", gap = 8, access } = {}) {
     "./controls/review": {
       reviewing: () => false,
       reviewCount: () => 0,
-      patchMatches: (a, b) => a === b,
+      patchMatches: (a, b, step) => state.patchMatches?.(a, b, step) ?? a === b,
       async approve(proposal, __, { onShortcut }) {
         state.proposal = proposal;
         state.asked = true;
@@ -1452,6 +1452,48 @@ test("a Windows control label points at the same pixel that UI Automation checks
   };
   assert(await desk.api.point("point to the Go button"));
   assert.deepEqual(shown, { x: 2022, y: 14 });
+});
+
+test("a press by the app itself counts when only the rest of the window changes", async (t) => {
+  for (const reacts of [true, false]) {
+    const desk = desktop(t);
+    desk.front = "calendar";
+    desk.barFocused = false;
+    desk.focused = () => ({ window: "calendar", frame: null });
+    desk.snapshot = () => ({
+      window: "calendar",
+      controls: [
+        {
+          id: "next",
+          role: "button",
+          name: "Next month",
+          x: 490,
+          y: 490,
+          width: 20,
+          height: 20,
+        },
+      ],
+    });
+    desk.matches = () => true;
+    // Its page is far below the arrow.
+    desk.patchMatches = (a, b, step) => step.action === "click" || a === b;
+    let pressed = 0;
+    desk.press = () => {
+      pressed++;
+      if (reacts) desk.frame = "January";
+      return true;
+    };
+    desk.api.reads();
+    desk.api.cancel();
+    const answer = await desk.api.bound([
+      { action: "click", x: 500, y: 500, effect: "none" },
+    ]);
+    assert.equal(pressed, 1);
+    assert.match(answer, /near the click/);
+    desk.api.finish("It shows January.", "done");
+    assert.equal(desk.ended.length, 1);
+    assert.equal(desk.ended[0].kind, reacts ? "done" : "notice");
+  }
 });
 
 test("a change in the physical monitor during approval prevents the click", async (t) => {
