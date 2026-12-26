@@ -889,7 +889,7 @@ npm run cli -- "open the downloads folder"
 | --- | --- |
 | **CLI-1** | It uses the same commands and the same checks as the app. Built-in commands still run when the CLI detects a custom gateway without a model. Explicit provider and model options are checked before any command runs. The CLI rejects workflows, numbered controls and commands for the app’s browser locally. You can still open your default browser. |
 | **CLI-2** | It asks in your terminal, with a new four-digit code each time. No answer within 24 seconds means no. The question makes hidden characters visible, including line separators and Hangul fillers. A script can’t answer, so piping `yes` into it approves nothing. |
-| **CLI-3** | Where it can’t ask or can’t tell which window is in front, it does nothing. |
+| **CLI-3** | Where it can’t ask or can’t tell which window is in front, it does nothing. It never types into the terminal that asks. On Linux you can answer over SSH from another computer. Then the window in front may get the text, unless it could show a terminal too. |
 | **CLI-4** | Keys come from the environment. It never reads the ones saved in the app. |
 | **CLI-5** | The built-in `type` command keeps spaces and tabs in the supplied text, including at the end. The videos folder is Movies on a Mac and Videos on Windows. On Linux the CLI reads the desktop’s folder names from `user-dirs.dirs`. A missing entry uses the usual English name. A configured path must point to an existing folder. |
 | **CLI-6** | With `--json`, a provider selection error produces one error event on stdout before any action. In plain text mode the same error goes to stderr. |
@@ -898,7 +898,7 @@ npm run cli -- "open the downloads folder"
 
 On X11 it sends a picture of all your displays, not only the main one. There’s no voice, recording, numbers or workflows yet. Typing by an AI doesn’t work on a Mac or on Windows, and nothing that needs your approval works on Windows. [The full guide](docs/cli.md)
 
-**Code and tests.** [opensky-cli.js](bin/opensky-cli.js) starts [cli.js](app/headless/cli.js), which uses [runner.js](app/headless/runner.js), [approve.js](app/headless/approve.js), [capture.js](app/headless/capture.js), [target.js](app/headless/target.js) and [open.js](app/headless/open.js). Tests: [CLI](test/headless-cli.test.js), [runner](test/headless-runner.test.js), [approve](test/headless-approve.test.js), [capture](test/headless-capture.test.js).
+**Code and tests.** [opensky-cli.js](bin/opensky-cli.js) starts [cli.js](app/headless/cli.js), which uses [runner.js](app/headless/runner.js), [approve.js](app/headless/approve.js), [capture.js](app/headless/capture.js), [target.js](app/headless/target.js), [remote.js](app/headless/remote.js) and [open.js](app/headless/open.js). Tests: [CLI](test/headless-cli.test.js), [runner](test/headless-runner.test.js), [approve](test/headless-approve.test.js), [capture](test/headless-capture.test.js), [remote](test/headless-remote.test.js).
 
 ## Settings
 
