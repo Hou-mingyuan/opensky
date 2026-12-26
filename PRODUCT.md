@@ -759,6 +759,8 @@ You never have to fight Opensky for your computer.
 | **STOP-6** | On Windows, a key that doesn’t type anything and is already stuck down when you send a request or start listening doesn’t count as typing. That covers input method keys such as Hangul or Kanji, Caps Lock, F13 to F24, and media and volume keys. Pressing it again counts as keyboard use. Another key that stays down, such as Ctrl, still pauses, because it would change what Opensky types. The pause says so. |
 | **STOP-7** | Opening the bar during work pauses it. A pending local search can’t go on to ask the AI, and a delayed app launch is cancelled. The next spoken request can give the keyboard back unless you typed in the bar. |
 
+When the AI itself presses Escape, such as to close a search bar, that key goes to the app and never stops Opensky. For about 0.15 seconds, your own <kbd>Esc</kbd> goes there too. **Stop** always works.
+
 On Linux, people can choose how much mouse movement counts, under **Settings → More**. Opensky can’t always tell there that you’ve started typing, so use Stop or click the bar. Where the system keeps <kbd>Esc</kbd> for itself, such as Hyprland, people use [their own stop shortcut](docs/linux.md).
 
 On Windows, a remote desktop that fills the screen sends every key to the other computer, also <kbd>Esc</kbd> and Opensky’s shortcut. Windows tells Opensky nothing about those keys. The bar stays on top, and a click on it pauses. [The guide](docs/commands.md#your-mouse-and-opensky) names the setting that keeps the keys on this computer.

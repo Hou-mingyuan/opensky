@@ -3082,6 +3082,10 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (sendEscape) globalShortcut.unregister("Escape");
       try {
         await driver.press(s.text, signal, target);
+        // A text expander or a keyboard remapper looks at each key first and
+        // passes it on a moment later. Until then, our shortcut would catch it
+        // and end this request.
+        if (sendEscape) await delay(150);
       } finally {
         if (sendEscape && token === epoch && (busy || voice)) watchEscape();
       }
