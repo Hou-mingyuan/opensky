@@ -435,6 +435,8 @@ async function foregroundWindow() {
     const before = linux ? null : await identifyWindow();
     const focused = await focusedWindow();
     if (!focused?.window || !focused.frame || bar?.isFocused()) return null;
+    // A sheet isn't the window they chose, and closes at any moment.
+    if (focused.sheet) return null;
     const { frame } = focused;
     if (!linux && (!before || before !== (await identifyWindow()))) return null;
     const pid = mac ? Number(before.split(":")[0]) : undefined;

@@ -6,6 +6,7 @@ const { compileFunction } = require("node:vm");
 const { createAdapter } = require("../app/controls/mac");
 const { Access } = require("../app/controls/platform");
 const { Guard } = require("../app/controls/guard");
+const { controlMap, hints, pressable } = require("../app/controls/map");
 
 // Synthetic Core Foundation and AX objects only. Never query the desktop.
 function fixture(t, { numbers = true } = {}) {
@@ -28,6 +29,7 @@ function fixture(t, { numbers = true } = {}) {
     win,
     desktop,
     performed: [],
+    patience: new Map(),
     reads: [],
     hits: [],
   };
@@ -93,8 +95,13 @@ function fixture(t, { numbers = true } = {}) {
     },
     AXIsProcessTrusted: () => state.trusted,
     AXUIElementCreateSystemWide: () => retain(desktop),
-    AXUIElementSetMessagingTimeout: (el, seconds) =>
-      +(el === desktop || seconds > 0.04),
+    AXUIElementSetMessagingTimeout(el, seconds) {
+      // Only a press may take longer than reading does.
+      const most = el.AXRole === "AXButton" ? 0.25 : 0.04;
+      if (el === desktop || seconds > most) return 1;
+      state.patience.set(el, seconds);
+      return 0;
+    },
     AXUIElementGetPid(el, out) {
       out[0] = el.pid;
       return 0;
@@ -105,7 +112,8 @@ function fixture(t, { numbers = true } = {}) {
     },
     AXUIElementCopyMultipleAttributeValues(el, keys, _, out) {
       state.reads.push({ el, keys });
-      if (el.readError) return el.readError;
+      const { readError } = el;
+      if (readError) return readError;
       return put(
         out,
         keys.map((key) => el[key]),
@@ -116,7 +124,7 @@ function fixture(t, { numbers = true } = {}) {
     },
     AXUIElementCopyElementAtPosition(from, x, y, out) {
       // Asked for the whole desktop, macOS can land on Opensky's own windows and
-      // run AppKit on this worker, which ends Opensky on a newer Mac.
+      // run AppKit on this worker, which can end Opensky.
       assert.equal(from.pid, pid);
       state.hits.push([x, y]);
       if (x === -400 && y === 300) return put(out, state.middle);
@@ -133,6 +141,8 @@ function fixture(t, { numbers = true } = {}) {
     AXUIElementCopyActionNames: (el, out) => put(out, el.actions),
     AXUIElementPerformAction(el, name) {
       state.performed.push([el, name]);
+      // How many seconds the app takes to answer.
+      if (state.takes > state.patience.get(el)) return -25204;
       return state.result || 0;
     },
   };
@@ -215,6 +225,110 @@ test("a visible Mac button on another screen stays bound to its window without f
   assert.equal(ax.press(request), true);
   assert.equal(ax.press(request), false);
   assert.deepEqual(ax.performed, [[ax.button, "AXPress"]]);
+});
+
+test("a sheet that asks something has the keyboard and names its buttons", (t) => {
+  const ax = fixture(t);
+  const sheet = {
+    pid: ax.app.pid,
+    AXRole: "AXSheet",
+    AXPosition: { kind: 1, pair: [-700, 100] },
+    AXSize: { kind: 2, pair: [390, 218] },
+    AXChildren: [],
+  };
+  const inSheet = { AXWindow: undefined, AXTopLevelUIElement: sheet };
+  const save = ax.add({
+    ...inSheet,
+    AXPosition: { kind: 1, pair: [-600, 270] },
+  });
+  const field = ax.add({
+    ...inSheet,
+    AXRole: "AXTextField",
+    AXPosition: { kind: 1, pair: [-600, 120] },
+  });
+  // The button behind it belongs to the window, so it isn't listed.
+  sheet.AXChildren.push(save, field, ax.button);
+  ax.app.AXFocusedWindow = sheet;
+  ax.app.AXFocusedUIElement = field;
+  const at = ax.focus();
+  assert.deepEqual(at.frame, { x: -700, y: 100, width: 390, height: 218 });
+  assert.equal(at.field.y, 120);
+  // One window only never takes a sheet for the window.
+  assert.equal(at.sheet, true);
+  const { window, controls } = ax.snapshot();
+  assert.deepEqual(
+    controls.map((c) => [c.name, c.x, c.y]),
+    [["Save", -600, 270]],
+  );
+  const request = { window, control: controls[0] };
+  // Once the sheet closes, its button is gone with it.
+  ax.app.AXFocusedWindow = ax.win;
+  assert.equal(ax.press(request), false);
+  ax.app.AXFocusedWindow = sheet;
+  assert.equal(ax.press(request), true);
+  assert.deepEqual(ax.performed, [[save, "AXPress"]]);
+});
+
+test("a Mac button that only listens to the mouse is confirmed, never pressed", (t) => {
+  const ax = fixture(t);
+  ax.button.actions = ["AXShowMenu"];
+  const request = target(ax);
+  assert.equal(request.control.pointer, true);
+  assert.equal(ax.matches(request), true);
+  assert.equal(ax.press(request), false);
+  ax.button.actions = ["AXPress"];
+  assert.equal(ax.matches(request), false);
+  assert.deepEqual(ax.performed, []);
+  // It has no ref where only a press would do, and the pointer clicks it.
+  const [item] = controlMap(
+    { window: request.window, controls: [request.control] },
+    { x: -800, y: 0, width: 800, height: 600 },
+  );
+  assert.equal(pressable(item), false);
+  assert.match(hints([item]), /"button","Save"/);
+  assert.equal(hints([item], undefined, { buttonsOnly: true }), "");
+});
+
+test("a Mac app that is busy for a moment is asked again, only until it is pressed", async (t) => {
+  const { ax, access, jobs, windows } = screenOf(t);
+  const { window, controls } = await access.run("snapshot");
+  const target = { window, control: controls[0] };
+  // How many of the next questions about the button stay without an answer.
+  let missed = 0;
+  Object.defineProperty(ax.button, "readError", {
+    get: () => (missed-- > 0 ? -25204 : 0),
+  });
+  for (const [misses, answer] of [
+    [2, true],
+    [9, false],
+  ]) {
+    missed = misses;
+    jobs.length = 0;
+    assert.equal(await access.run("matches", target), answer);
+    assert.equal(jobs.length, answer ? 3 : 4);
+  }
+  // A button that did change isn't asked about twice.
+  missed = 0;
+  jobs.length = 0;
+  ax.button.AXTitle = "Send";
+  assert.equal(await access.run("matches", target), false);
+  assert.equal(jobs.length, 1);
+  ax.button.AXTitle = "Save";
+  // Something comes over it before the next try.
+  missed = 1;
+  jobs.length = 0;
+  const cover = { pid: ax.app.pid + 1, x: -800, y: 0, width: 800, height: 600 };
+  ax.after = () => windows.unshift(cover);
+  assert.equal(await access.run("press", target), false);
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(ax.performed, []);
+  windows.shift();
+  ax.after = null;
+  missed = 1;
+  ax.takes = 2;
+  assert.equal(await access.run("press", target), "sent");
+  assert.equal(await access.run("press", target), false);
+  assert.equal(ax.performed.length, 1);
 });
 
 test("macOS names the window buttons, which have no title of their own", (t) => {
@@ -368,10 +482,25 @@ test("macOS stops after cancellation or lost focus at the last check, never retr
   assert.equal(ax.press(request), false);
   assert.deepEqual(ax.performed, []);
   ax.app.AXFrontmost = true;
-  ax.result = -25204;
+  ax.result = -25206;
   assert.equal(ax.press(request), false);
   assert.equal(ax.press(request), false);
   assert.equal(ax.performed.length, 1);
+});
+
+test("a Mac button gets time to answer, and a late one was still pressed", (t) => {
+  // It answers once it has shown the press, or once what it opened has closed.
+  for (const [takes, answer] of [
+    [0.115, true],
+    [2, "sent"],
+  ]) {
+    const ax = fixture(t);
+    ax.takes = takes;
+    const request = target(ax);
+    assert.equal(ax.press(request), answer);
+    assert.equal(ax.press(request), false);
+    assert.equal(ax.performed.length, 1);
+  }
 });
 
 test("macOS limits traversal and never presses non-buttons", (t) => {
@@ -505,6 +634,7 @@ test("macOS never guesses which control gets the keys", (t) => {
 function loadAccess(Worker, ownersAt) {
   const load = (name) => {
     if (name === "node:worker_threads") return { Worker };
+    if (name === "node:timers/promises") return require(name);
     assert.equal(name, "./window-mac");
     return { ownersAt };
   };
