@@ -195,6 +195,7 @@ class Guard {
     patchMatches,
     leftText = (old, now, area) =>
       !patchMatches(old, now, { action: "type" }, area),
+    smallChange = () => false,
     movement,
     scrollChanged,
     showLabel,
@@ -223,6 +224,7 @@ class Guard {
       approve,
       patchMatches,
       leftText,
+      smallChange,
       movement,
       scrollChanged,
       showLabel,
@@ -1438,6 +1440,7 @@ class Guard {
       !field &&
       hand?.clicks != null;
     let at = null,
+      previous = null,
       waiting = false,
       quiet = 0;
     if (
@@ -1481,7 +1484,7 @@ class Guard {
         const nothing = looking ? !moved : same || waiting;
         await this.delay(nothing ? 100 + this.lag : 100);
         signal.throwIfAborted();
-        const last = frame,
+        const last = (previous = frame),
           from = at;
         [frame, at] = await Promise.all([next(), this.focused()]);
         signal.throwIfAborted();
@@ -1573,6 +1576,12 @@ class Guard {
         disturbed = true;
       }
     }
+    // The app took a press without the mouse. Where nobody counts, the time
+    // since the last input can still tell that nobody did anything meanwhile.
+    if (!alone && handed && sent && !more && step.effect === "none") {
+      alone = (await this.untouched(done)) === true;
+      signal.throwIfAborted();
+    }
     // The next keys go where this click was, or where the last one was if this
     // only typed there. A shortcut, a scroll or another window can change that.
     const clicks = ["click", "double_click"].includes(step.action);
@@ -1628,7 +1637,13 @@ class Guard {
     // The arrow of a calendar turns the page far below it. If nothing else can
     // be the reason, that's what the click did, so the AI can click it again.
     // A video never comes to rest, and a clock is mostly in another window.
+    // One digit in a display is enough, unless something small keeps moving.
     const whole = overlap(at?.frame, everything);
+    const spared = handed ? null : step;
+    const shows = () =>
+      !this.patchMatches(earlier, frame, { action: "wait" }, whole) ||
+      (this.smallChange(earlier, frame, whole, spared) &&
+        !this.smallChange(previous, frame, whole, spared));
     const beside =
       sent &&
       !more &&
@@ -1638,7 +1653,7 @@ class Guard {
       !this.strayed &&
       !!whole &&
       sameWindow((await observation.focus) ?? {}, at) &&
-      !this.patchMatches(earlier, frame, { action: "wait" }, whole);
+      shows();
     signal.throwIfAborted();
     this.unseen = (same && !sent) || unconfirmed;
     this.unverified = this.unseen || lost;
@@ -1646,7 +1661,7 @@ class Guard {
     // a final click when even the rest of the screen stayed the same.
     this.unverifiedClick =
       (this.unverified && local) ||
-      (sent && !more && (frame === earlier || !turned()));
+      (sent && !more && !beside && (frame === earlier || !turned()));
     // Unless what they did can be the reason for it.
     const now = this.hands();
     this.awaited =
