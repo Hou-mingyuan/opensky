@@ -546,7 +546,7 @@ for (const [platform, arch, target, ext] of [
                   fs.writeFileSync(archive, source);
                 },
               }
-            : require(name),
+            : require(name.replace(/^\.\//, "../app/")),
         { platform, arch },
       );
       const { useConnectorFolder, installConnector, connectorPath } =

@@ -41,7 +41,6 @@ if (needsX11Relaunch(process.env, process.argv, process.platform))
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -54,6 +53,7 @@ const {
   whisperLanguage,
 } = require("./languages");
 const { LocalCommands, folders, programs, validate } = require("./commands");
+const { saveFile } = require("./save-file");
 const { windowsApps, openWindowsApp } = require("./windows-apps");
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
@@ -849,22 +849,8 @@ async function checkForUpdates() {
   await updates.check();
 }
 function write(next) {
-  // A full disk must not truncate the previous shortcut, approvals or keys.
-  // Keep the new file private and on the same volume for replacement.
-  const data = JSON.stringify(next);
-  const staged = configPath + "." + randomUUID();
-  const fd = fs.openSync(staged, "wx", 0o600);
-  try {
-    try {
-      fs.writeFileSync(fd, data);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(staged, configPath);
-  } catch (error) {
-    fs.rmSync(staged, { force: true });
-    throw error;
-  }
+  // A full disk or a power cut must not cost anyone their keys or approvals.
+  saveFile(configPath, JSON.stringify(next));
   config = next;
 }
 // The text of a setting's window never decides more than that setting.
