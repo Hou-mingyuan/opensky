@@ -126,7 +126,13 @@ const {
   trueFocus,
   watchActiveWindow,
 } = require("./visibility");
-const { Pointer, Unseen, gridPoint, wheelRest } = require("./pointer");
+const {
+  Pointer,
+  Unseen,
+  gridPoint,
+  pictureLag,
+  wheelRest,
+} = require("./pointer");
 const { createBrowser } = require("./browser");
 const {
   browserCommand,
@@ -566,6 +572,7 @@ const guard = new Guard({
   access: platformAccess((read) => marks.behind(read)),
   scope: windowOnly,
   scrollChanged: scrollCheck(nativeImage),
+  lag: windows ? pictureLag : 0,
   multiple,
   oneStep: () => provider() === "here",
   area: sharedArea,
@@ -2298,15 +2305,19 @@ async function showPointer({ x, y }, point, bounds) {
   clearTimeout(pointerTimer);
   clearTimeout(clearMarks);
   coverScreen();
+  if (!pointing && overlay.isVisible()) unseen?.leave();
   pointing = true;
   overlay.setContentProtection(true);
+  unseen?.show();
   marks.show();
   const slow = !!config.slow;
   sendMark({ action: "pointer", x, y, slow }, windows && point, bounds);
   await delay(slow ? 720 : 220);
 }
 function tapPointer() {
-  if (pointing) overlay.webContents.send("mark", { action: "tap" });
+  if (!pointing) return;
+  unseen?.show();
+  overlay.webContents.send("mark", { action: "tap" });
 }
 // It stays between steps and leaves soon after the work ends.
 function restPointer() {
@@ -4242,12 +4253,12 @@ else
       ...primary().bounds,
     });
     overlay.setIgnoreMouseEvents(true);
-    if (process.platform === "win32") {
-      overlay.setContentProtection(true);
-      const needed = !driver.leftOut(overlay.getNativeWindowHandle());
-      overlay.setContentProtection(false);
-      unseen = new Unseen({ win: overlay, needed, showing: () => pointing });
-    }
+    if (windows)
+      unseen = new Unseen({
+        win: overlay,
+        leftOut: () => driver.leftOut(overlay.getNativeWindowHandle()),
+        showing: () => pointing,
+      });
     bar = windowFor("bar", compact);
     if (windows) trueFocus(bar, () => driver.active());
     toBar = mail(bar.webContents);
