@@ -156,6 +156,11 @@ function hit(items, x, y) {
   );
 }
 
+// “… and click it” asks for more than a marker, so an AI gets all of it. A name
+// such as “Save and close” doesn't.
+const another =
+  /(?:\band|\bthen|,) (?:then )?(?:click|press|tap|select|choose|open|close|type|scroll|drag|tell|explain|say|describe|read) (?:it|its|that|this|them|the|me|what|why|how)\b/i;
+
 function pointTarget(text, language = "auto", limit = 96) {
   if (typeof text !== "string") return;
   // Loaded here because the worker that reads controls needs only this file.
@@ -165,7 +170,8 @@ function pointTarget(text, language = "auto", limit = 96) {
     /^(?:point (?:to|at)|highlight) (?:the )?(.{1,160}?)(?:,? please)?\s*[.?]?$/i.exec(
       command,
     )?.[1];
-  if (label) return label.length <= limit ? { label } : undefined;
+  if (label && !another.test(label))
+    return label.length <= limit ? { label } : undefined;
   if (!["auto", "zh", "zh-Hans", "zh-Hant"].includes(language)) return;
   // Only accept a single named button. Keep other requests intact for the model.
   const match = /^[请請]?指出(.{1,158})(按钮|按鈕)[。！？.!?]?$/.exec(command);

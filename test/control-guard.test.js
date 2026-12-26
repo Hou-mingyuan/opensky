@@ -193,6 +193,8 @@ test("pointing takes the same polite words as other built-in commands", async ()
   }
   // Other requests still go to the AI in one piece.
   for (const input of [
+    "Can you point to the Search button and click it?",
+    "Point to the Search button, then tell me what it does",
     "Can you find the Search button?",
     "Please don’t point to the Search button",
   ]) {
