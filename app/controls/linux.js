@@ -12,6 +12,7 @@ from Xlib import Xatom, display
 ACCESSIBLE = 'org.a11y.atspi.Accessible'
 COMPONENT = 'org.a11y.atspi.Component'
 ACTION = 'org.a11y.atspi.Action'
+APPLICATION = 'org.a11y.atspi.Application'
 REGISTRY = ('org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root')
 # Numeric AtspiRole and AtspiStateType values are stable on the wire.
 ROLES = {7: 'checkbox', 35: 'menuitem', 37: 'tab', 43: 'button',
@@ -27,7 +28,8 @@ INDETERMINATE = 1 << 32
 EDITABLE = 1 << 7
 FOCUSED = 1 << 12
 VISIBLE = (1 << 25) | (1 << 30)  # showing and visible
-ENABLED = (1 << 8) | (1 << 24)   # enabled and sensitive
+SENSITIVE = 1 << 24
+ENABLED = (1 << 8) | SENSITIVE
 DEAD = (1 << 6) | (1 << 15) | (1 << 27)  # defunct, iconified, stale
 EXCLUDED = DEAD | EDITABLE
 PRESSES = ('click', 'press', 'activate')
@@ -40,6 +42,14 @@ def identity(*parts):
 def xproperty(win, name, kind):
     prop = win.get_property(x.intern_atom(name, only_if_exists=True), kind, 0, 1)
     return prop.value[0]
+
+def xframe(wid):
+    # Where a window is on the screen, without the shadow it draws itself.
+    win = x.create_resource_object('window', wid)
+    size, at = win.get_geometry(), root.translate_coords(win, 0, 0)
+    shadow = win.get_property(x.intern_atom('_GTK_FRAME_EXTENTS'), Xatom.CARDINAL, 0, 4)
+    left, right, top, bottom = shadow.value if shadow else (0, 0, 0, 0)
+    return (at.x + left, at.y + top, size.width - left - right, size.height - top - bottom)
 
 def focused():
     wid = xproperty(root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW)
@@ -102,32 +112,52 @@ def active_window(pid):
                 windows.append(win)
     return windows[0] if len(windows) == 1 else None
 
-def press_action(obj):
-    # Which of its actions presses this button. An app built with Qt can also give
-    # it the keyboard. None means that only the pointer can click it for certain.
+def optional(obj, name, interface):
+    # Not every app or control has it. One that doesn't answer is another matter.
     try:
-        count = prop(obj, 'NActions', ACTION)
+        return prop(obj, name, interface)
     except dbus.DBusException as error:
         if error.get_dbus_name().endswith('.NoReply'):
             raise
         return None
-    if not 0 < count <= 8:
+
+def press_action(obj):
+    # Which of its actions presses this button. An app built with Qt can also give
+    # it the keyboard. None means that only the pointer can click it for certain.
+    count = optional(obj, 'NActions', ACTION)
+    if count is None or not 0 < count <= 8:
         return None
     names = [call(obj, 'GetName', 'i', i, interface=ACTION).casefold() for i in range(count)]
     found = [i for i, name in enumerate(names) if name in PRESSES]
     return found[0] if len(found) == 1 else None
 
+def locate(win, wid):
+    # Return the window's place, and remember how to turn its controls' places into
+    # places on the screen. GTK 4 only knows where things are inside its own window
+    # and says 0, 0 for the screen. It also leaves out how large it is drawn.
+    global grid
+    grid = (0, 0, 0, 1)
+    if optional((win[0], REGISTRY[1]), 'ToolkitName', APPLICATION) != 'GTK':
+        return extents(win)
+    frame = xframe(wid)
+    grid = (1, 0, 0, 1)
+    grid = (1, *frame[:2], max(1, round(frame[2] / extents(win)[2])))
+    return frame
+
 def extents(obj):
-    return call(obj, 'GetExtents', 'u', 0, interface=COMPONENT)
+    kind, left, top, scale = grid
+    ox, oy, width, height = call(obj, 'GetExtents', 'u', kind, interface=COMPONENT)
+    return (left + ox * scale, top + oy * scale, width * scale, height * scale)
 
 def hit(win, target):
     # Resolve the current hit independently. Never send a caller-provided
     # object path to D-Bus, and never use a coordinate click as a fallback.
-    cx = target['x'] + target['width'] // 2
-    cy = target['y'] + target['height'] // 2
+    kind, left, top, scale = grid
+    cx = (target['x'] + target['width'] // 2 - left) // scale
+    cy = (target['y'] + target['height'] // 2 - top) // scale
     obj = win
     for _ in range(32):
-        child = call(obj, 'GetAccessibleAtPoint', 'iiu', cx, cy, 0, interface=COMPONENT)
+        child = call(obj, 'GetAccessibleAtPoint', 'iiu', cx, cy, kind, interface=COMPONENT)
         if child[0] != win[0] or child == obj or child[1] == '/org/a11y/atspi/null':
             break
         if identity(child) == target['id']:
@@ -135,10 +165,19 @@ def hit(win, target):
         if not state(child) or call(child, 'GetRole') in INPUTS | WINDOWS:
             break
         obj = child
+    # GTK 4 answers at once with what's innermost, such as the text on a button.
+    for _ in range(32 if kind else 0):
+        if obj == win or call(obj, 'GetRole') in INPUTS | WINDOWS:
+            break
+        if identity(obj) == target['id']:
+            return obj
+        obj = prop(obj, 'Parent')
     return None
 
 def describe(obj, role, bits, frame, wid):
-    if role not in ROLES or bits & ENABLED != ENABLED:
+    # GTK 4 never says enabled, only sensitive.
+    usable = SENSITIVE if grid[0] else ENABLED
+    if role not in ROLES or bits & usable != usable:
         return None
     left, top, width, height = extents(obj)
     fx, fy, fw, fh = frame
@@ -252,7 +291,7 @@ def main(request):
     win = active_window(owner[1])
     if not win:
         return None
-    token, frame = identity(owner, win), extents(win)
+    token, frame = identity(owner, win), locate(win, owner[0])
     if request['op'] == 'snapshot':
         controls, truncated = snapshot(win, frame, owner[0], request.get('named', False))
         if state(win) & ACTIVE and focused() == owner:
