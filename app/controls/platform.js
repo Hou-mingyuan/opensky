@@ -1,4 +1,5 @@
 const { Worker } = require("node:worker_threads");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const middle = ({ x, y, width, height }) => ({
   x: x + width / 2,
@@ -91,7 +92,16 @@ function macAdapter() {
     const points = [middle(control), ...(at ? [at] : [])];
     const clear = () => onTop(points).every((pid) => pid === owner);
     if (!clear()) return false;
-    const ok = await invoke(method, { ...options, owner });
+    let ok;
+    // A busy app can answer a moment later. Nothing was sent until then.
+    for (let i = 0; i < 4 && (!i || ok === "late"); i++) {
+      if (i) {
+        await delay(40);
+        if (!clear()) return false;
+      }
+      ok = await invoke(method, { ...options, owner });
+    }
+    if (ok === "late") return false;
     // A press is done by now. It reached this very button, whatever came over it.
     return ok && method === "matches" ? clear() : ok;
   }
@@ -160,7 +170,8 @@ class Access {
       () => controller.abort(),
       (walk ? this.namedLimit : undefined) ??
         this.limit ??
-        (method === "snapshot" ? 310 : 520),
+        { snapshot: 310, press: 700 }[method] ??
+        520,
     );
     try {
       const result = await this.adapter[method]({ ...target, signal });

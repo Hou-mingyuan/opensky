@@ -4,6 +4,7 @@ const {
   hints,
   hit,
   center,
+  pressable,
   pointTarget,
   findLabel,
 } = require("./map");
@@ -27,7 +28,7 @@ const safeKey =
 function centerButton(step, item) {
   return (
     step.action === "click" &&
-    item?.role === "button" &&
+    pressable(item) &&
     Math.abs(step.x - item.x) <= 1 &&
     Math.abs(step.y - item.y) <= 1
   );
@@ -998,8 +999,9 @@ class Guard {
       }
       if (ok === "unsent" && before.verify) stale();
       if (ok === "unsent") return { ...before, unanswered: true };
-      // A timed-out activation may have succeeded. Never send a second click.
-      if (ok !== true)
+      // Never send a second click. If the app was asked but hasn't answered, the
+      // screen tells whether it worked, as after a click with the pointer.
+      if (ok !== true && ok !== "sent")
         throw Error(
           "Paused · Couldn’t confirm this button. No second click was sent.",
         );

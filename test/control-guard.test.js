@@ -779,6 +779,12 @@ test("a repaint never allows a changed, ambiguous or interrupted click", async (
   await assert.rejects(stop.guard.before(click, noop), /aborted/i);
   assert.deepEqual(stop.events, []);
 });
+test("a button that was pressed but didn't answer is judged by the screen", async () => {
+  const desk = await painted({ press: () => "sent" });
+  const before = await desk.guard.before(click, noop);
+  assert.equal(before.pressed, true);
+  assert.deepEqual(desk.events, ["matches", "press"]);
+});
 test("a repaint does not retry an uncertain activation", async () => {
   const desk = await painted({ press: () => null });
   await assert.rejects(desk.guard.before(click, noop), /No second click/);

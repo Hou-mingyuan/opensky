@@ -100,6 +100,10 @@ function controlMap(snapshot, bounds, named = false) {
   return items;
 }
 
+// Whether an app can press this for Opensky. Some buttons need the mouse.
+const pressable = (item) =>
+  item?.role === "button" && !item.target?.control?.pointer;
+
 // Round only for the label sent to the model. On a wide display, rounding a
 // small control's center to thousandths can put it outside that control.
 const center = (item) => ({
@@ -114,7 +118,7 @@ function hints(items, refs = new Map(), { buttonsOnly = false } = {}) {
     const { role, name, x, y } = item;
     // A pinned or background window only allows direct button presses.
     // Keep other controls in the overlap check.
-    if ((buttonsOnly || item.target.at) && role !== "button") continue;
+    if ((buttonsOnly || item.target.at) && !pressable(item)) continue;
     const p = center(item);
     if (
       hit(items, p.x, p.y) !== item ||
@@ -204,6 +208,7 @@ module.exports = {
   focusData,
   hints,
   hit,
+  pressable,
   pointTarget,
   findLabel,
   cleanName,
