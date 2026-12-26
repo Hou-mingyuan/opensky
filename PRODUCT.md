@@ -139,7 +139,7 @@ An AI has one tool, called `desktop`, and these are the only things it can do wi
 
 With every step, the AI must also say what the step causes: pay, delete, send, move, run, agree or nothing. That can only make Opensky ask more often, never less.
 
-An AI behind an API key or your own server gets one chance per request to correct a plan that Opensky can’t run, such as one with an app that isn’t on the list, a missing effect or too many steps. Opensky tells it what was wrong. ChatGPT gets one chance per request to correct an oversized list, invalid screen coordinates, missing image bounds or a step that doesn’t say what it causes. On the first call only, it can also use that chance for an unsupported app name or shortcut. Opensky discards the entire rejected call before any action runs. The correction uses the same screen and counts toward the 20 rounds. Stop and the usual target checks still apply.
+An AI behind an API key or your own server gets one chance per request to correct a plan that Opensky can’t run, such as one with an app that isn’t on the list, a missing effect, too many steps or a close-up that isn’t possible. Opensky tells it what was wrong. ChatGPT gets one chance per request to correct an oversized list, invalid screen coordinates, missing image bounds, a close-up that isn’t possible or a step that doesn’t say what it causes. On the first call only, it can also use that chance for an unsupported app name or shortcut. Opensky discards the entire rejected call before any action runs. The correction uses the same screen and counts toward the 20 rounds. Stop and the usual target checks still apply.
 
 ### Rules
 
@@ -1012,6 +1012,8 @@ Things go wrong: the internet drops, a key expires, a plan runs out. Opensky say
 | Your Codex is too old for the ChatGPT model | Let Opensky add its own copy |
 | Your server doesn’t answer, or answers with an error of its own | Try again, or use another AI |
 | The model on your computer stopped | Try again, or use another AI |
+| The AI sent something Opensky can’t use | Try again, or use another AI |
+| A step isn’t possible, such as opening an app Opensky doesn’t know | Say it another way, or use another AI |
 | Opensky couldn’t see your screen | Try again. It isn’t shown as a problem with your AI or the internet |
 | A click changed nothing | Look again |
 | Windows blocked part or all of a step | Check the result and finish the step before you choose **Carry on** |
@@ -1021,7 +1023,7 @@ Things go wrong: the internet drops, a key expires, a plan runs out. Opensky say
 | Rule | What must stay true |
 | --- | --- |
 | **FIX-1** | Never a dead end. Every problem offers a next step. If Ollama’s model can’t see pictures, Opensky asks you to choose one that can. If Ollama or Studio takes more than two minutes, it suggests a smaller model or a shorter request. |
-| **FIX-2** | No error codes. Name the company or the thing, then the way out. If the local model can’t start, the steps help you with that model. A failed download has its own recovery steps. If a reply contains an error instead of an answer, Opensky keeps the service’s raw reply private. |
+| **FIX-2** | No error codes. Name the company or the thing, then the way out. If the local model can’t start, the steps help you with that model. A failed download has its own recovery steps. If a reply contains an error instead of an answer, Opensky keeps the service’s raw reply private. If the AI sends steps that Opensky can’t run, people don’t get the technical reason either. |
 | **FIX-3** | Messages and logs never contain a key. |
 | **FIX-4** | Opensky offers another AI. It never switches for you. When Google explicitly declines Gemini because of your location, both setup and live voice explain why. You can choose another AI. |
 
@@ -1040,6 +1042,7 @@ Things go wrong: the internet drops, a key expires, a plan runs out. Opensky say
 </tr>
 <tr>
 <td align="center" width="33%"><img src="design/screens/off-old-connector.jpg" width="280" alt="ChatGPT connector too old"><br>ChatGPT connector too old<br><code>off-old-connector</code></td>
+<td align="center" width="33%"><img src="design/screens/off-answer.jpg" width="280" alt="The AI’s answer can’t be used"><br>The AI’s answer can’t be used<br><code>off-answer</code></td>
 </tr>
 </table>
 
