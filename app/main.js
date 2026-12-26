@@ -117,7 +117,6 @@ const { permissions, requestMicrophone, OldAccess } = require("./permissions");
 const { compact, BarBounds, trim, watchDisplays } = require("./bar-bounds");
 const {
   Visibility,
-  MarkVisibility,
   coverage,
   everywhere,
   letGo,
@@ -489,7 +488,6 @@ const shared = () => {
   return display;
 };
 const apiKey = () => readKey(provider(), config, safeStorage, providerEnv);
-const marks = new MarkVisibility(() => overlay);
 const monitorPixels = (display) => {
   // A selected window already has a native frame. It needn't fill a monitor.
   if (windowOnly.active) {
@@ -569,7 +567,7 @@ function topFrame() {
   }
 }
 const guard = new Guard({
-  access: platformAccess((read) => marks.behind(read)),
+  access: platformAccess(),
   scope: windowOnly,
   scrollChanged: scrollCheck(nativeImage),
   lag: windows ? pictureLag : 0,
@@ -1754,7 +1752,7 @@ function clearOverlay() {
   clearTimeout(clearMarks);
   clearTimeout(pointerTimer);
   if (overlay && !overlay.isDestroyed()) {
-    marks.hide();
+    overlay.hide();
     if (pointing) overlay.setContentProtection(false);
     pointing = false;
     overlay.webContents.send("clear");
@@ -2286,7 +2284,7 @@ function coverScreen() {
 function mark(s, center) {
   if (!overlay || overlay.isDestroyed()) return;
   coverScreen();
-  marks.show();
+  overlay.showInactive();
   if (windows && s.action === "label") {
     const bounds = monitorPixels(shared());
     sendMark(s, center ?? gridPoint(bounds, s), bounds);
@@ -2309,7 +2307,7 @@ async function showPointer({ x, y }, point, bounds) {
   pointing = true;
   overlay.setContentProtection(true);
   unseen?.show();
-  marks.show();
+  overlay.showInactive();
   const slow = !!config.slow;
   sendMark({ action: "pointer", x, y, slow }, windows && point, bounds);
   await delay(slow ? 720 : 220);
