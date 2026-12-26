@@ -227,7 +227,7 @@ When Opensky asks, check the app and exactly what it will click, type or send. *
 
 Numbered selections always ask. Switching to another AI changes **Never** back to **Only when it matters**. Opensky still checks the target and pauses if you take control or an action has no visible effect.
 
-After an input that should affect the screen, Opensky checks for a visible response. For a click with coordinates it checks the area around the click, so an animation elsewhere doesn't count as feedback. If that area stays the same after a second sample, Opensky skips dependent steps and asks the model to inspect the new image. The click may have worked elsewhere on the screen. A changed image alone cannot prove that a payment, save or other operation succeeded. Check the result in the app.
+After an input that should affect the screen, Opensky checks for a visible response. For a click with coordinates it checks the area around the click first. If that area stays the same after a second sample, Opensky skips dependent steps and asks the model to inspect the new image. The click can still count if the rest of the window changed and came to rest, such as the display of a calculator or the next month in a calendar. An animation that keeps moving doesn’t count. A changed image alone cannot prove that a payment, save or other operation succeeded. Check the result in the app.
 
 For a single click, Opensky also checks whether a checkbox or switch toggled, a tab or radio button is selected, or a submenu opened or closed. This works when the app reports a clear state before the click. If the app can’t confirm the expected result afterward, Opensky stops. **Look again** lets you check the result without repeating the click.
 
