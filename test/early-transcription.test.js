@@ -570,7 +570,13 @@ function talker(local) {
     clips
       .map((audio) => Buffer.from(audio.split(",")[1], "base64").length)
       .map((bytes) => Math.round((bytes - 44) / 32000));
-  return { say, seconds, starts: () => starts, reads: () => reads };
+  return {
+    say,
+    seconds,
+    stop: () => speech.reset(),
+    starts: () => starts,
+    reads: () => reads,
+  };
 }
 
 for (const local of [true, false]) {
@@ -601,6 +607,51 @@ for (const local of [true, false]) {
     assert.equal(seconds().length, 2);
   });
 }
+
+for (const local of [true, false])
+  test(`after Stop, the next words count at once when ${local ? "this computer" : "the AI"} hears them`, async () => {
+    const { say, seconds, stop } = talker(local);
+    await say(121);
+    assert.deepEqual(seconds(), [120]);
+    stop();
+    await say(3);
+    await say(2, false);
+    assert.equal(seconds().length, 2);
+  });
+
+test("a late first half doesn’t let the rest of a long request cancel it", async () => {
+  // Something is under way, and this computer needs a while for the long clip.
+  const events = [];
+  let answer;
+  const speech = new Speech(
+    () => {
+      events.push("start");
+      speech.reset(); // As every connection does when it's interrupted.
+    },
+    () => events.push("sent"),
+    () => {},
+    16000,
+    () => true,
+  );
+  speech.useLocalTranscription(
+    () => new Promise((resolve) => (answer = () => resolve("words"))),
+  );
+  const say = async (seconds) => {
+    for (let i = 0; i < seconds * 50; i++) {
+      speech.push(Buffer.alloc(640, i % 32 < 16 ? 20 : 0));
+      if (i % 10 === 0) await tick();
+    }
+  };
+  await say(121);
+  assert.deepEqual(events, []);
+  answer();
+  await tick();
+  assert.deepEqual(events, ["start", "sent"]);
+  await say(5);
+  answer();
+  await tick();
+  assert.deepEqual(events, ["start", "sent"]);
+});
 
 test("a noise never interrupts the work under way", async () => {
   const { speech, events, input } = busySpeech(async () => "");

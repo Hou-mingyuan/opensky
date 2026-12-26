@@ -83,7 +83,7 @@ const slow = 600;
 // What belongs to the clip being spoken now.
 const clipState = [
   ...["parts", "active", "loud", "quiet", "attempts", "partialBlocks", "sound"],
-  "limit",
+  ...["limit", "overflow"],
   ...["pending", "partialRequest", "held", "wordless", "late", "skipPreviews"],
 ];
 class Speech {
@@ -99,9 +99,6 @@ class Speech {
     this.start = start;
     this.submit = submit;
     this.late = [];
-    // Set when the longest clip was sent while somebody was still talking. What
-    // they say until they pause belongs to it, so it can't replace it.
-    this.overflow = false;
     this.reset();
   }
   // `complete` says whether these words are a whole built-in command. It must
@@ -279,6 +276,9 @@ class Speech {
     this.clear();
     for (const { pending } of this.late) pending.controller.abort();
     this.late = [];
+    // Set when the longest clip was sent while somebody was still talking. What
+    // they say until they pause belongs to it, so it can't replace it.
+    this.overflow = false;
   }
   clear() {
     this.discardTranscript();
