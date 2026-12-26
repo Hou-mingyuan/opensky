@@ -1,4 +1,8 @@
-const maxBytes = 1024 * 1024;
+// Services wrap every few letters in a few hundred bytes, so long thinking adds
+// up to megabytes. A single event never needs that much.
+const maxBytes = 16 * 1024 * 1024;
+const maxEvent = 1024 * 1024;
+const tooLarge = "The model response was too large.";
 
 class IncompleteResponseError extends Error {}
 
@@ -47,7 +51,7 @@ async function* events(body, signal) {
       const { done, value } = chunk;
       if (done) break;
       size += value.byteLength;
-      if (size > maxBytes) throw Error("The model response was too large.");
+      if (size > maxBytes) throw Error(tooLarge);
       let text = decoder.decode(value, { stream: true });
       if (!text) continue;
       if (lastCR && text[0] === "\n") text = text.slice(1);
@@ -69,6 +73,7 @@ async function* events(body, signal) {
         }
       }
       partial += text.slice(start);
+      if (partial.length + data.length > maxEvent) throw Error(tooLarge);
     }
   } finally {
     signal?.removeEventListener("abort", cancel);

@@ -17,9 +17,12 @@ const {
   LocalCommands,
   InvalidPosition,
   InvalidEffect,
+  InvalidCloseup,
   UnsupportedCommand,
   usesReference,
   oneAtATime,
+  maxRounds,
+  longPause,
 } = require("./commands");
 const { View, desktopTool } = require("./zoom");
 const { complete } = require("./complete");
@@ -257,7 +260,8 @@ function correction(steps, error, { view, rounds }) {
   if (Array.isArray(steps) && steps.length > maxSteps)
     return `Send at most ${maxSteps} actions including waits, then inspect the screen before continuing.`;
   if (!view.region && error instanceof InvalidPosition) return error.hint;
-  if (error instanceof InvalidEffect) return error.hint;
+  if (error instanceof InvalidEffect || error instanceof InvalidCloseup)
+    return error.hint;
   if (rounds === 1 && error instanceof UnsupportedCommand)
     return error.message + ". " + error.hint;
 }
@@ -501,8 +505,8 @@ class Subscription {
       if (id == null || active.seen?.has(id))
         throw Error("Paused · Duplicate tool request.");
       (active.seen ??= new Set()).add(id);
-      if (p.tool !== "desktop" || ++active.rounds > 20)
-        throw Error("Paused. Ask to continue.");
+      if (p.tool !== "desktop") throw Error("Paused. Ask to continue.");
+      if (++active.rounds > maxRounds) throw Error(longPause);
       // Another one is still running, or it was invalid and ends the request.
       if (active.pending) {
         this.server.send({

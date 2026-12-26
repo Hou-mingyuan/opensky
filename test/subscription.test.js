@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { Subscription } = require("../app/codex");
+const { longPause } = require("../app/commands");
 const { Speech } = require("../app/speech");
 const { endpoint } = require("../app/local-services");
 const { setImmediate: tick } = require("node:timers/promises");
@@ -347,6 +348,31 @@ test("ChatGPT can inspect a region without input and acts on the new full frame"
   const [returned, image] = messages.at(-1).result.contentItems;
   assert.match(returned.text, /full screen/i);
   assert.equal(image.imageUrl, full);
+  assert.deepEqual(events, []);
+  bot.close();
+});
+
+test("ChatGPT can correct a close-up that isn’t possible once", async () => {
+  const full = screenshot("blue");
+  const region = { x: 300, y: 200, w: 150, h: 100 };
+  const zoom = { action: "zoom", ...region, effect: "none" };
+  const zooms = [];
+  const { bot, events } = client(Mock, {
+    frame: async () => full,
+    zoom: async (box) => {
+      zooms.push(box);
+      return { frame: full, image: screenshot("red"), region };
+    },
+  });
+  await bot.ask("Find the icon");
+  await bot.receive(desktopCall(1, { ...zoom, x: 900 }));
+  const { result } = bot.server.messages.at(-1);
+  assert.equal(result.success, false);
+  assert.match(result.contentItems[0].text, /Nothing ran.*at most 1000/);
+  assert.deepEqual(zooms, []);
+  await bot.receive(desktopCall(2, zoom));
+  assert.deepEqual(zooms, [region]);
+  await assert.rejects(bot.receive(desktopCall(3, zoom)), /Invalid region/);
   assert.deepEqual(events, []);
   bot.close();
 });
@@ -1154,4 +1180,20 @@ test("ChatGPT routes numbered Whisper commands locally", async () => {
   await bot.ask(null, "data:audio/wav;base64,AA==");
   assert.deepEqual(events, ["Local: Show numbers"]);
   assert(!bot.server.messages.some((m) => m.method === "turn/start"));
+});
+
+test("ChatGPT pauses after 20 rounds instead of calling it a failure", async () => {
+  const { bot, events } = client();
+  await bot.ask("play the game");
+  for (let id = 1; id <= 21; id++) {
+    const steps = [{ action: "click", effect: "none", x: id, y: 5 }];
+    const work = bot.receive({
+      ...tool,
+      id,
+      params: { ...tool.params, arguments: { steps } },
+    });
+    if (id <= 20) await work;
+    else await assert.rejects(work, { message: longPause });
+  }
+  assert.equal(events.filter(Array.isArray).length, 20);
 });
