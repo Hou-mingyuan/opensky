@@ -52,7 +52,7 @@ function loadReview() {
   );
   return module.exports;
 }
-const { patchMatches, leftText, movement } = loadReview();
+const { patchMatches, leftText, smallChange, movement } = loadReview();
 
 // Places are in the units of the screen, as the system reports them.
 const box = (x, y, width, height) => ({ x, y, width, height });
@@ -62,6 +62,9 @@ const places = {
   video: box(60, 400, 700, 400),
   clock: box(1300, 0, 140, 24),
   caret: box(920, 410, 4, 16),
+  digit: box(300, 200, 12, 28),
+  cursor: box(330, 190, 4, 44),
+  ring: box(690, 420, 60, 4),
   search: box(900, 400, 300, 32),
   words: box(210, 66, 120, 20),
   browser: box(0, 30, 1200, 860),
@@ -129,6 +132,7 @@ function desktop({ focus, approve = () => true, time = {} } = {}) {
     },
     patchMatches,
     leftText,
+    smallChange,
     movement,
     approve: async () => approve(desk),
     showLabel() {},
@@ -229,6 +233,48 @@ test("a click counts when only the rest of its window shows what it did", async 
     if (quiet) await again;
     else await assert.rejects(again, /no visible effect/);
   }
+  // So it does if the app took the press, without the mouse being there.
+  for (const quiet of [true, false, null]) {
+    const desk = desktop();
+    desk.clicks = desk.strokes = null;
+    let asked;
+    desk.quiet = (since) => ((asked = since), quiet);
+    await desk.look();
+    await desk.guard.before(arrow, fine);
+    const hand = { ...desk.guard.hands(), own: {} };
+    desk.draw("list", 90);
+    await desk.guard.after(arrow, false, { settle: true, handed: true, hand });
+    assert.equal(asked, hand.at);
+    await desk.look();
+    const again = desk.guard.before(arrow, fine);
+    if (quiet) await again;
+    else await assert.rejects(again, /no visible effect/);
+  }
+  // One digit in the display of a calculator is enough, but a blinking cursor
+  // isn't, nor something small that keeps moving.
+  for (const how of [{ arrived: true }, { handed: true }]) {
+    const digit = await go({ how, react: (desk) => desk.draw("digit", 0) });
+    assert.match(digit.said, /window changed, but not near the click/);
+    assert.equal(digit.guard.unverifiedClick, false);
+    await digit.again();
+    const cursor = await go({ how, react: (desk) => desk.draw("cursor", 0) });
+    assert.equal(cursor.guard.unverifiedClick, true);
+    await assert.rejects(cursor.again(), /no visible effect/);
+    let shade = 0;
+    const busy = await go({
+      how,
+      react() {},
+      wait: (desk) => desk.draw("digit", (shade += 120) % 240),
+    });
+    assert.equal(busy.guard.unverifiedClick, true);
+  }
+  // The button can light up a little under the mouse. That's no result.
+  const lit = (desk) => desk.draw("ring", 0);
+  const hovered = await go({ react: lit });
+  assert.equal(hovered.guard.unverifiedClick, true);
+  await assert.rejects(hovered.again(), /no visible effect/);
+  const near = await go({ how: { handed: true }, react: lit });
+  assert.equal(near.guard.unverifiedClick, false);
   // Nobody knows whether this one reached anything.
   const lost = await go({ how: {} });
   assert.match(lost.said, /No visible change near the click/);

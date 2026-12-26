@@ -160,6 +160,7 @@ const {
   approve,
   patchMatches,
   leftText,
+  smallChange,
   movement,
   reviewing,
   reviewCount,
@@ -680,6 +681,7 @@ const guard = new Guard({
   reviewMode,
   patchMatches,
   leftText,
+  smallChange,
   movement,
 });
 function reviewMode() {
