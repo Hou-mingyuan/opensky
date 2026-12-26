@@ -1178,6 +1178,8 @@ The [Windows ARM check](.github/workflows/windows-arm.yml) builds a separate dev
 | niri and Sway | An experiment with four commands: `scroll`, `screenshot`, `open` and `label` |
 | Others with Wayland, such as KDE Plasma and COSMIC | Not supported yet. A request that would pause there says so instead, because **Carry on** would only lead to the same pause again. If the login screen offers an X11 session, that works |
 
+On X11, GNOME’s newer apps, such as Files, Text Editor and Calculator, only say where things are inside their own window. Opensky asks X11 where that window is, so it looks in the right place. The older Text Editor in Ubuntu 22.04 can’t say what’s at a point, so its buttons have no names, and Opensky clicks what it sees in the picture.
+
 [How to set up each Linux desktop](docs/linux.md)
 
 **Code and tests.** [native.js](app/native.js), [linux.js](app/linux.js) with [its connection to X11](app/x11.js) and [the keys it borrows](app/x11-keys.js), [gnome.js](app/gnome.js) with [its helper](app/gnome-portal.py) and [the screen it reads](app/pipewire.py), and [wayland.js](app/wayland.js) for niri and Sway. Tests: [Linux](test/linux.test.js), [X11 keys](test/x11-keys.test.js), [GNOME](test/gnome.test.js), [Wayland](test/wayland.test.js), [Windows keys](test/windows-extended-keys.test.js).
