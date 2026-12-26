@@ -114,7 +114,10 @@ function fixture(t, { numbers = true } = {}) {
     AXUIElementCopyAttributeValues(el, key, start, limit, out) {
       return put(out, el[key]?.slice(start, start + limit));
     },
-    AXUIElementCopyElementAtPosition(_, x, y, out) {
+    AXUIElementCopyElementAtPosition(from, x, y, out) {
+      // Asked for the whole desktop, macOS can land on Opensky's own windows and
+      // run AppKit on this worker, which ends Opensky on a newer Mac.
+      assert.equal(from.pid, pid);
       state.hits.push([x, y]);
       if (x === -400 && y === 300) return put(out, state.middle);
       return put(
@@ -183,12 +186,18 @@ test("a visible Mac button on another screen stays bound to its window without f
   ax.app.AXFrontmost = false;
   ax.desktop.AXFocusedApplication = { pid: process.pid + 2 };
   ax.middle = { pid: ax.app.pid, AXWindow: ax.win };
+  const { pid: owner } = ax.app;
   assert.equal(ax.snapshot(), null);
-  const found = ax.snapshot({ at });
+  for (const other of [undefined, null, 0, process.pid, owner + 1])
+    assert.equal(ax.snapshot({ at, owner: other }), null);
+  const found = ax.snapshot({ at, owner });
   assert.ok(found);
-  const request = { window: found.window, control: found.controls[0], at };
+  assert.equal(found.owner, owner);
+  const control = found.controls[0];
+  const request = { window: found.window, control, at, owner };
   assert.equal(ax.matches(request), true);
   assert.equal(ax.press({ ...request, at: undefined }), false);
+  assert.equal(ax.press({ ...request, owner: process.pid }), false);
   for (const [object, key, changed] of [
     [ax, "middle", { ...ax.middle, AXWindow: { ...ax.win } }],
     [ax.win, "AXMinimized", true],
@@ -492,43 +501,12 @@ test("macOS never guesses which control gets the keys", (t) => {
   assert.equal(ax.focus(), null);
 });
 
-test("Mac hit tests skip Opensky windows for both a button and a background anchor", (t) => {
-  const ax = fixture(t);
-  const request = target(ax);
-  const ownWindows = [{ x: -730, y: 75, width: 40, height: 30 }];
-  ax.hits.length = 0;
-  assert.equal(ax.matches({ ...request, ownWindows }), false);
-  assert.equal(ax.press({ ...request, ownWindows }), false);
-  assert.deepEqual(ax.snapshot({ ownWindows }).controls, []);
-  assert.deepEqual(ax.hits, []);
-  const at = { x: -400, y: 300 };
-  ax.app.AXFrontmost = false;
-  ax.middle = { pid: ax.app.pid, AXWindow: ax.win };
-  const blocked = [{ x: -400, y: 300, width: 10, height: 10 }];
-  assert.equal(ax.snapshot({ at, ownWindows: blocked }), null);
-  assert.deepEqual(ax.hits, []);
-  const snapshot = ax.snapshot({ at, ownWindows: [{ ...blocked, x: -410 }] });
-  assert.equal(snapshot.controls.length, 1);
-  const background = {
-    at,
-    window: snapshot.window,
-    control: snapshot.controls[0],
-  };
-  ax.hits.length = 0;
-  assert.equal(ax.matches({ ...background, ownWindows: blocked }), false);
-  assert.equal(ax.press({ ...background, ownWindows: blocked }), false);
-  assert.deepEqual(ax.hits, []);
-  assert.deepEqual(ax.performed, []);
-  assert.equal(ax.press(background), true);
-  assert.deepEqual(ax.performed, [[ax.button, "AXPress"]]);
-});
-
 // The real lifecycle of the worker, without starting one.
-function loadAccess(Worker, windows) {
+function loadAccess(Worker, ownersAt) {
   const load = (name) => {
     if (name === "node:worker_threads") return { Worker };
-    assert.equal(name, "electron");
-    return { BrowserWindow: { getAllWindows: () => windows } };
+    assert.equal(name, "./window-mac");
+    return { ownersAt };
   };
   load.resolve = () => "synthetic";
   const filename = require.resolve("../app/controls/platform");
@@ -537,49 +515,101 @@ function loadAccess(Worker, windows) {
       "\nreturn module.exports.platformAccess();",
     ["require", "process", "module"],
     { filename },
-  )(load, { platform: "darwin" }, {});
+  )(load, { platform: "darwin", pid: process.pid }, {});
 }
-test("a Mac worker gets fresh, complete window bounds or forgets the old target", async (t) => {
+// Everything a Mac shows, front to back. The worker is the real one, with a
+// synthetic app behind it.
+function screenOf(t) {
+  const ax = fixture(t);
   const jobs = [];
   class Worker extends EventEmitter {
     postMessage({ method, target }) {
-      if (method === "close") return queueMicrotask(() => this.emit("exit", 0));
-      jobs.push([method, target.ownWindows]);
-      this.emit("message", true);
+      if (method === "close") {
+        ax.dispose();
+        return queueMicrotask(() => this.emit("exit", 0));
+      }
+      jobs.push(method);
+      const answer = ax[method](target);
+      ax.after?.();
+      queueMicrotask(() => this.emit("message", answer));
     }
   }
-  let bounds;
-  const other = { x: 40, y: 0, width: 100, height: 50 };
-  const list = [
-    { isVisible: () => false },
-    { isVisible: () => true, getBounds: () => other },
-    { isVisible: () => true, getBounds: () => bounds() },
-  ];
-  const access = loadAccess(Worker, list);
+  const windows = [{ pid: ax.app.pid, x: -800, y: 0, width: 800, height: 600 }];
+  const access = loadAccess(Worker, (points) => {
+    if (!windows.length) throw Error("No answer");
+    return points.map(
+      ({ x, y }) =>
+        windows.find(
+          (w) =>
+            x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height,
+        )?.pid ?? null,
+    );
+  });
   t.after(() => access.close());
-  const start = { ...other, x: -810 },
-    moved = { ...other, x: -105 };
-  for (const invalid of [
-    () => {
-      throw Error("closed");
-    },
-    () => ({ ...other, width: Infinity }),
-    () => ({ ...other, height: 0 }),
-  ]) {
+  return { ax, access, jobs, windows };
+}
+const names = (snapshot) => snapshot.controls.map((c) => c.name);
+
+test("a window that appears over a Mac button during a scan leaves only that button out", async (t) => {
+  const { ax, access, jobs, windows } = screenOf(t);
+  ax.add({ AXTitle: "Open" });
+  const all = await access.run("snapshot");
+  assert.deepEqual(names(all), ["Save", "Open"]);
+  const target = { window: all.window, control: all.controls[0] };
+  assert.equal(await access.run("matches", target), true);
+  for (const pid of [process.pid, ax.app.pid + 1]) {
+    // Such as Opensky's own bar, or a message from another app.
+    const cover = { pid, x: -760, y: 60, width: 60, height: 60 };
+    ax.after = () => windows.unshift(cover);
+    assert.deepEqual(names(await access.run("snapshot")), ["Open"]);
+    windows.shift();
+    assert.equal(await access.run("matches", target), false);
+    ax.after = null;
+    // It's there already, so the button isn't asked for anything.
     jobs.length = 0;
-    bounds = () => start;
-    assert.equal(await access.run("snapshot"), true);
-    bounds = () => moved;
-    assert.equal(await access.run("matches"), true);
-    bounds = invalid;
-    assert.equal(await access.run("press"), null);
-    bounds = () => start;
-    assert.equal(await access.run("press"), null);
-    assert.deepEqual(jobs, [
-      ["snapshot", [other, start]],
-      ["matches", [other, moved]],
-    ]);
+    assert.equal(await access.run("press", target), false);
+    assert.deepEqual(jobs, []);
+    windows.shift();
   }
+  assert.deepEqual(ax.performed, []);
+  assert.equal(await access.run("press", target), true);
+  assert.deepEqual(ax.performed, [[ax.button, "AXPress"]]);
+});
+
+test("a Mac window in the background has to be on top at the chosen point", async (t) => {
+  const { ax, access, jobs, windows } = screenOf(t);
+  const at = { x: -400, y: 300 };
+  ax.app.AXFrontmost = false;
+  ax.middle = { pid: ax.app.pid, AXWindow: ax.win };
+  const { window, controls } = await access.run("snapshot", { at });
+  const target = { at, window, control: controls[0] };
+  for (const pid of [process.pid, ax.app.pid + 1]) {
+    windows.unshift({ pid, ...at, width: 10, height: 10 });
+    jobs.length = 0;
+    assert.equal(await access.run("matches", target), false);
+    assert.equal(await access.run("press", target), false);
+    assert.deepEqual(jobs, []);
+    assert.equal(await access.run("snapshot", { at }), null);
+    windows.shift();
+    // It can also come while the worker looks.
+    ax.after = () => windows.unshift({ pid, ...at, width: 10, height: 10 });
+    assert.equal(await access.run("snapshot", { at }), null);
+    ax.after = null;
+    windows.shift();
+  }
+  assert.deepEqual(ax.performed, []);
+});
+
+test("a Mac that doesn't say what is on top makes the old target unusable", async (t) => {
+  const { ax, access, windows } = screenOf(t);
+  const { window, controls } = await access.run("snapshot");
+  const target = { window, control: controls[0] };
+  const [front] = windows.splice(0);
+  assert.equal(await access.run("matches", target), null);
+  assert.equal(await access.run("snapshot"), null);
+  windows.push(front);
+  assert.equal(await access.run("press", target), null);
+  assert.deepEqual(ax.performed, []);
 });
 
 // The first start after the Mac did took longer than an answer may, so the box
@@ -601,7 +631,7 @@ test("a Mac worker starts early, keeps nothing and is asked again after a slow s
     terminate() {}
   }
   const focus = { window: "editor", frame: { ...bounds }, field: null };
-  const access = loadAccess(Worker, []);
+  const access = loadAccess(Worker);
   t.after(() => access.close());
   // Opening the bar starts both. That asks nothing and reads nothing.
   const { signal } = new AbortController();

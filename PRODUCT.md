@@ -579,7 +579,7 @@ On any GNOME screen, Opensky clicks only once GNOME has confirmed the pointer on
 
 If GNOME can’t identify the current keyboard layout, Opensky pauses before typing, pasting or sending a shortcut that depends on the layout.
 
-On a Mac, Opensky briefly hides its own markings while it checks a button. It skips points covered by its own windows.
+On a Mac, Opensky skips a button that one of its own windows or another app covers. It asks only the app in question what’s there, never about its own windows. Its pointer and markings stay in view meanwhile.
 
 On X11, Opensky temporarily clears held modifiers when sending clicks, scrolling, typing or pressing a shortcut. That way, holding Ctrl and Shift for a moment after approving doesn’t turn a click into a Ctrl-click or typed text into another shortcut.
 

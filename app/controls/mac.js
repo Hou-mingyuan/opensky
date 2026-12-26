@@ -175,7 +175,7 @@ function createAdapter(lib) {
   function run(
     target,
     press,
-    { signal, at: anchor, named = false, ownWindows = [] } = {},
+    { signal, at: anchor, owner: above, named = false } = {},
   ) {
     const asking = target === "focus";
     const reading = target === null;
@@ -228,30 +228,21 @@ function createAdapter(lib) {
       check();
       if (!trusted()) return fail;
       const desktop = own(system());
-      // A system-wide AX hit on one of our own windows can call AppKit
-      // synchronously on this worker. Checking the returned pid is too late.
-      function hitAt(x, y) {
-        for (const box of ownWindows)
-          if (
-            x >= box.x &&
-            x < box.x + box.width &&
-            y >= box.y &&
-            y < box.y + box.height
-          )
-            return null;
-        return copy(hit, desktop, x, y);
-      }
+      // Never ask the system-wide element what is at a point. If one of our own
+      // windows is there, even for a moment, it calls AppKit on this worker,
+      // which ends Opensky on newer versions of macOS. Another app can only
+      // answer for itself, so the caller checks what is on top.
       function focus() {
         // The user is in a different app. Resolve the visible window at the
         // chosen point without raising it or sending a mouse event.
         let app, background;
         if (anchor) {
-          const point = hitAt(anchor.x, anchor.y);
+          if (!(above > 0) || above === process.pid) return null;
+          app = own(application(above));
+          if (timeout(app, 0.04)) return null;
+          const point = copy(hit, app, anchor.x, anchor.y);
           if (!point || timeout(point, 0.04)) return null;
           background = copy(attribute, point, key("AXWindow")) || point;
-          const id = pid(background);
-          if (id <= 0 || id === process.pid) return null;
-          app = own(application(id));
         } else app = copy(attribute, desktop, key("AXFocusedApplication"));
         const owner = pid(app);
         // Setting a timeout on the system-wide object changes the entire
@@ -322,7 +313,7 @@ function createAdapter(lib) {
       function hitControl(el, x, y) {
         // Some AX providers hit the caption/icon inside a control. Do not
         // follow an interactive child, a different process or an overlay.
-        const top = hitAt(x, y);
+        const top = copy(hit, app, x, y);
         if (!top) return false;
         if (equal(el, top)) return true;
         if (pid(top) !== owner || timeout(top, 0.04)) return false;
@@ -384,7 +375,7 @@ function createAdapter(lib) {
           string(title) || string(description) || windowButtons.get(subrole),
         );
         if (!name) return null;
-        // System-wide AX hit testing respects z order, including other apps.
+        // Something else of this app can be in front of it.
         if (!hitControl(el, box.x + box.width / 2, box.y + box.height / 2))
           return null;
         const canonical =
