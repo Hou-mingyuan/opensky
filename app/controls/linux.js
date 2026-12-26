@@ -30,6 +30,7 @@ VISIBLE = (1 << 25) | (1 << 30)  # showing and visible
 ENABLED = (1 << 8) | (1 << 24)   # enabled and sensitive
 DEAD = (1 << 6) | (1 << 15) | (1 << 27)  # defunct, iconified, stale
 EXCLUDED = DEAD | EDITABLE
+PRESSES = ('click', 'press', 'activate')
 PRIVATE = re.compile(r'@|://|www\.|(?:\d[ -]?){6}|[\w+=/-]{24}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|'
                      r'\b(?:bearer|otp|password|passcode|secret|token|api[ _-]?key|verification code)\b', re.I)
 
@@ -101,6 +102,21 @@ def active_window(pid):
                 windows.append(win)
     return windows[0] if len(windows) == 1 else None
 
+def press_action(obj):
+    # Which of its actions presses this button. An app built with Qt can also give
+    # it the keyboard. None means that only the pointer can click it for certain.
+    try:
+        count = prop(obj, 'NActions', ACTION)
+    except dbus.DBusException as error:
+        if error.get_dbus_name().endswith('.NoReply'):
+            raise
+        return None
+    if not 0 < count <= 8:
+        return None
+    names = [call(obj, 'GetName', 'i', i, interface=ACTION).casefold() for i in range(count)]
+    found = [i for i, name in enumerate(names) if name in PRESSES]
+    return found[0] if len(found) == 1 else None
+
 def extents(obj):
     return call(obj, 'GetExtents', 'u', 0, interface=COMPONENT)
 
@@ -137,6 +153,8 @@ def describe(obj, role, bits, frame, wid):
     kind = ROLES[role]
     control = dict(id=identity(obj), role=kind, name=name,
                    x=left, y=top, width=width, height=height)
+    if kind == 'button' and press_action(obj) is None:
+        control['pointer'] = True
     if not bits & INDETERMINATE:
         if kind in ('checkbox', 'radio', 'switch'):
             control['state'] = bool(bits & CHECKED)
@@ -178,18 +196,13 @@ def verify(win, frame, owner, target, press):
     if not obj:
         return False
     role = call(obj, 'GetRole')
-    if role == 43:
-        if prop(obj, 'NActions', ACTION) != 1:
-            return False
-        if call(obj, 'GetName', 'i', 0, interface=ACTION).casefold() not in ('click', 'press', 'activate'):
-            return False
-    elif press:
+    if press and (role != 43 or target.get('pointer')):
         return False
     if describe(obj, role, state(obj), frame, owner[0]) != target:
         return False
     if not state(win) & ACTIVE or focused() != owner:
         return False
-    return not press or bool(call(obj, 'DoAction', 'i', 0, interface=ACTION))
+    return not press or bool(call(obj, 'DoAction', 'i', press_action(obj), interface=ACTION))
 
 def keyboard(win):
     # The control that gets the keys, as an opaque ID and a place. Never ask for
@@ -341,6 +354,7 @@ function createAdapter({
       return false;
     const expected = { id, role, name, x, y, width, height };
     if (typeof control.state === "boolean") expected.state = control.state;
+    if (control.pointer === true) expected.pointer = true;
     return (await run({ op, window, control: expected }, signal)) === true;
   }
 

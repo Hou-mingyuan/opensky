@@ -154,7 +154,10 @@ def invoke(owner, path, interface, method, signature, args, timeout):
             return (20 + n % 20 * 30, 20 + n // 20 * 30, 20, 20)
         return ({'/link':180, '/outside':790, '/sensitive':300}.get(path, 31 if scene == 'moved' else 30), 50, 80, 24)
     if method == 'Get':
-        if args[1] == 'NActions': return 2 if scene == 'multiple' else 1
+        if args[1] == 'NActions':
+            if scene == 'inert': raise DBusException('org.freedesktop.DBus.Error.UnknownInterface')
+            if scene == 'silent': raise DBusException('org.freedesktop.DBus.Error.NoReply')
+            return {'multiple': 2, 'qt': 2, 'toggle': 2, 'none': 0, 'odd': 99}.get(scene, 1)
         assert args[1] == 'Name'
         if path.startswith('/cell'): return 'Save' if path in ('/cell0', '/cell64') else 'Other'
         return {'/app':'Opensky' if scene == 'self' else 'Demo', '/link':'Help',
@@ -165,15 +168,22 @@ def invoke(owner, path, interface, method, signature, args, timeout):
         if scene in ('many', 'cut'): return ref('/cell' + str((args[1] // 30 - 1) * 20 + args[0] // 30 - 1))
         if scene == 'overlay': return ref('/overlay')
         return ref('/link' if args[0] == 220 else '/button')
-    if method == 'GetName': return 'delete' if scene == 'unsafe' else 'click'
+    if method == 'GetName':
+        if scene in ('qt', 'toggle'):
+            return ['SetFocus', 'Press' if scene == 'qt' else 'Toggle'][args[0]]
+        return 'delete' if scene == 'unsafe' else 'click'
     if method == 'DoAction':
-        assert path == '/button' and interface == 'org.a11y.atspi.Action' and args == (0,)
+        assert path == '/button' and interface == 'org.a11y.atspi.Action'
+        assert args == ((1,) if scene == 'qt' else (0,))
         print('invoke', file=sys.stderr)
         return scene != 'failed'
     raise AssertionError(method)
 
+class DBusException(Exception):
+    def get_dbus_name(self): return self.args[0]
+
 fake_bus = NS(call_blocking=invoke)
-sys.modules['dbus'] = NS(SessionBus=lambda: fake_bus, bus=NS(BusConnection=lambda _: fake_bus))
+sys.modules['dbus'] = NS(DBusException=DBusException, SessionBus=lambda: fake_bus, bus=NS(BusConnection=lambda _: fake_bus))
 `;
 
 // Resolve the interpreter once. A fresh Windows launcher per helper changes
@@ -284,6 +294,10 @@ test(
       "disabled",
       "renamed",
       "multiple",
+      "none",
+      "odd",
+      "inert",
+      "toggle",
       "unsafe",
     ]) {
       assert.equal(await driver.press(target), false, scene);
@@ -295,6 +309,30 @@ test(
     scene = "normal";
     assert.equal(await driver.press(target), true);
     assert.deepEqual(calls, ["invoke", "invoke"]);
+    // An app built with Qt can also give a button the keyboard.
+    scene = "qt";
+    assert.deepEqual(await driver.snapshot(), first);
+    assert.equal(await driver.press(target), true);
+    assert.equal(calls.length, 3);
+    // Some buttons can't be pressed for certain. The pointer has to click those,
+    // and they're still checked first.
+    for (scene of ["multiple", "none", "odd", "inert", "toggle", "unsafe"]) {
+      const [button] = (await driver.snapshot()).controls;
+      assert.deepEqual(button, { ...target.control, pointer: true }, scene);
+      const aim = { window, control: button };
+      assert.equal(await driver.matches(aim), true, scene);
+      assert.equal(await driver.matches(target), false, scene);
+      assert.equal(await driver.press(aim), false, scene);
+      scene = "normal";
+      assert.equal(await driver.matches(aim), false);
+    }
+    assert.equal(calls.length, 3);
+    assert.deepEqual(errors, []);
+    scene = "silent";
+    assert.equal(await driver.snapshot(), null);
+    assert.equal(await driver.press(target), false);
+    assert.equal(calls.length, 3);
+    errors.length = 0;
     scene = "unchecked";
     const box = (await driver.snapshot()).controls[0];
     assert.equal(box.state, false);
