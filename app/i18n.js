@@ -435,6 +435,7 @@ const korean = {
   "That didn’t work": "잘되지 않았습니다",
   OK: "확인",
   "Recording, {now} of {total}": "녹화 중, {now} / {total}",
+  Answer: "답변",
   Answering: "답변 중",
   "Press + below the list, then choose Opensky. Finder shows where it is.":
     "목록 아래의 +를 누르고 Opensky를 선택하세요. Finder에서 위치를 보여 줍니다.",
@@ -1339,6 +1340,7 @@ const simplifiedChinese = {
   Send: "发送",
   "That didn’t work": "没有成功",
   "Recording, {now} of {total}": "正在录制，{now} / {total}",
+  Answer: "回答",
   Answering: "正在回答",
   "Press + below the list, then choose Opensky. Finder shows where it is.":
     "点按列表下方的 +，然后选择 Opensky。访达会显示它的位置。",
@@ -2279,6 +2281,7 @@ const traditionalChinese = {
   Send: "傳送",
   "That didn’t work": "沒有成功",
   "Recording, {now} of {total}": "正在錄製，{now} / {total}",
+  Answer: "回答",
   Answering: "正在回答",
   "Press + below the list, then choose Opensky. Finder shows where it is.":
     "按一下清單下方的 +，然後選擇 Opensky。Finder 會顯示它的位置。",
