@@ -16,6 +16,8 @@ const uncertain =
   "No visible change. Inspect the next image. Do not repeat this input or assume it worked.";
 const uncertainClick =
   "No visible change near the click. Inspect the new image for effects elsewhere. Do not repeat the click or assume it worked.";
+const nearby =
+  "The window changed, but not near the click. Check in the new image whether the click did that before you decide what comes next.";
 const elsewhere =
   "Something else may have the keyboard now. Inspect the new image before continuing.";
 const changed =
@@ -1316,7 +1318,10 @@ class Guard {
   }
   // `arrived` means the pointer was on the target when the click went out. Then
   // an unchanged picture doesn't stop what follows, such as typing into the box
-  // that was clicked. The same click still can't be sent again.
+  // that was clicked. The same click still can't be sent again, unless the rest
+  // of its window shows an effect.
+  // `handed` means the app itself was asked to press the button. That's as good
+  // for the last step, but what follows needs to see a result.
   // `more` is the step that comes next, if there is one.
   // `hand` tells how often the person had clicked and pressed a key when Opensky
   // sent its input, how many of each that input added, whether keys follow,
@@ -1330,6 +1335,7 @@ class Guard {
     more,
     {
       arrived = false,
+      handed = false,
       settle = false,
       hand,
       target,
@@ -1432,7 +1438,8 @@ class Guard {
       !field &&
       hand?.clicks != null;
     let at = null,
-      waiting = false;
+      waiting = false,
+      quiet = 0;
     if (
       settle &&
       (looking ||
@@ -1467,8 +1474,7 @@ class Guard {
       const until = performance.now() + limit;
       signal.throwIfAborted();
       at = await this.focused();
-      let quiet = 0,
-        moved = looking && turned();
+      let moved = looking && turned();
       for (let i = 0; i < rounds; i++) {
         // Until something shows, a slow computer gets more time in each round.
         // An answer that nothing happened makes an AI click again.
@@ -1539,19 +1545,21 @@ class Guard {
       signal.throwIfAborted();
       unconfirmed = matches !== true;
     }
-    let sent = same && local && arrived && expected == null;
+    const landed = local && (arrived || (handed && !more)) && expected == null;
+    let sent = same && landed;
     // Linux doesn't count the person's clicks. They may have chosen another chat
     // or window meanwhile, and the text must not follow them there. If they can
     // have used a key for that, the whole window has to look as it did. What
     // changed late can be theirs too, or only the mouse pointer on X11.
     let used = false,
-      disturbed = false;
-    const landed = local && arrived && expected == null;
+      disturbed = false,
+      alone = hand?.clicks != null;
     if (still && landed && (same || hand?.keys)) {
       const from = await observation.focus;
       const quiet = await still();
       signal.throwIfAborted();
       used = quiet === "used";
+      alone ||= quiet === true;
       const window = keyArea(from, at, true);
       const theirs =
         (!!from && !!at && !sameWindow(from, at)) ||
@@ -1617,6 +1625,21 @@ class Guard {
       // No other input can come before a click in the same call.
       if (this.capture) this.capture.unsent = true;
     }
+    // The arrow of a calendar turns the page far below it. If nothing else can
+    // be the reason, that's what the click did, so the AI can click it again.
+    // A video never comes to rest, and a clock is mostly in another window.
+    const whole = overlap(at?.frame, everything);
+    const beside =
+      sent &&
+      !more &&
+      quiet > 1 &&
+      step.effect === "none" &&
+      alone &&
+      !this.strayed &&
+      !!whole &&
+      sameWindow((await observation.focus) ?? {}, at) &&
+      !this.patchMatches(earlier, frame, { action: "wait" }, whole);
+    signal.throwIfAborted();
     this.unseen = (same && !sent) || unconfirmed;
     this.unverified = this.unseen || lost;
     // Reaching a point lets typing follow. By itself it doesn't confirm
@@ -1642,7 +1665,8 @@ class Guard {
             return local ? "elsewhere" : "here";
           }
         : null;
-    this.retry = (same && !anew) || unconfirmed ? this.attempt : null;
+    this.retry =
+      (same && !anew && !beside) || unconfirmed ? this.attempt : null;
     this.retryPoint = unconfirmed ? signature(step) : null;
     if (this.unverified || this.unverifiedClick) {
       this.reason = unconfirmed ? "state" : local ? "click" : step.action;
@@ -1691,7 +1715,7 @@ class Guard {
         "Could not verify scrolling in the requested direction. Check the pane or its boundary. Do not repeat this input." +
         (more ? " Remaining actions were skipped." : "")
       );
-    if (sent) return uncertainClick;
+    if (sent) return beside ? nearby : uncertainClick;
     return this.unverified
       ? (local ? uncertainClick : uncertain) +
           (more ? " Remaining actions were skipped." : "")
