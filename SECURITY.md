@@ -43,7 +43,7 @@ Opensky can click and type in apps with your desktop permissions. A model can mi
 | Gemini Live · Google AI Studio | Google receives your microphone audio and updates from your selected screen throughout a listening session. |
 | Gemini Live · OpenRouter | OpenRouter and Google receive the same kinds of audio and screen updates. |
 
-If an AI behind an API key or your own server sends steps that Opensky can’t run, Opensky can send that same view to the same service once more to ask for a corrected plan.
+If an AI behind an API key or your own server sends a reply that Opensky can’t use, Opensky can send that same view to the same service once more to ask for a correction. This can happen several times in a request, but never twice in a row.
 
 ### Custom gateways
 
@@ -99,7 +99,7 @@ Workflows with explicit control states use versioned templates. Existing lists k
 
 Opensky can read names, roles, locations and local identifiers for supported controls in the foreground window. On Mac and Windows it can also check visible controls in a background window on the shared display during a request. These checks use macOS Accessibility, Windows UI Automation or Linux AT-SPI on X11. They exclude editable values and password fields. On Windows they include the entries of a list, such as a page in Settings or a file in File Explorer. Those names are content, so they never decide whether Opensky asks. The checks run during requests, never as a continuous background scan. Opensky drops the map when you stop or finish a task.
 
-On a Mac, the local Accessibility worker asks an app only about its own windows, never the whole desktop what is at a point. Opensky itself checks which app is on top there, and for that it reads the owner, layer, position and number of the windows in view, never their titles. Two of these workers start when the bar opens, and one of them only tells which window and box have the keyboard. Starting reads nothing. A worker that was asked something ends with its request, and Stop ends both. On Windows, the local helper can compare the outside and visible edges of the window in front. These measurements stay on the computer and aren’t saved.
+On a Mac, the local Accessibility worker asks an app only about its own windows, never the whole desktop what is at a point. If macOS can’t name the app that has the keyboard, as with Google Chrome or an app made with Electron, it asks the one in front. Opensky itself checks which app is on top there, and for that it reads the owner, layer, position and number of the windows in view, never their titles. Two of these workers start when the bar opens, and one of them only tells which window and box have the keyboard. Starting reads nothing. A worker that was asked something ends with its request, and Stop ends both. On Windows, the local helper can compare the outside and visible edges of the window in front. These measurements stay on the computer and aren’t saved.
 
 Pointing and workflow steps that name a control can search beyond the usual list. The search still has a time limit and visits at most 256 nodes on Mac and X11 or 512 on Windows. Reaching a limit with work left makes the local result unusable. Only the request to search further goes to the helper. Opensky matches the words locally.
 
@@ -109,7 +109,7 @@ With each picture for a request, and again before it types, Opensky also asks th
 
 On Windows, Opensky reads and presses controls through a small program that comes with it, `opensky-controls.exe`. It’s built from [this source file](app/controls/windows-helper.cs) before each release and signed like the rest of the app. It starts without arguments, gets no settings or keys, and exchanges only short messages with Opensky. It opens no network connection and writes no files.
 
-A read-only copy of it starts when the bar opens. It answers keyboard focus questions and can separately recheck a supported control at a given point in the foreground window. Each recheck reads the current window and control again. The helper can’t press a button. It looks only when asked and can stay ready between requests. Pending focus checks are cancelled when their request ends. The helper exits on **Stop**, when Opensky quits or after 10 minutes without work.
+A read-only copy of it starts when the bar opens. While starting, it loads the part of Windows that reads apps. For that it looks at the desktop itself, not at a window, and passes nothing on. It answers keyboard focus questions and can separately recheck a supported control at a given point in the foreground window. Each recheck reads the current window and control again. The helper can’t press a button. It looks only when asked and can stay ready between requests. Pending focus checks are cancelled when their request ends. The helper exits on **Stop**, when Opensky quits or after 10 minutes without work.
 
 If the Windows UI Automation helpers fail to start three times in a row, Opensky stops trying to launch them until the app restarts. A failed check doesn’t authorize input.
 
@@ -139,27 +139,29 @@ Each list gets a new random prefix. The system’s window and control identifier
 
 ### When Opensky asks first
 
-**Only when it matters** is the default for new setups. Opensky asks before a step that could pay, order, send, post, share, delete, move, record, run a command, install something or accept terms. It doesn’t ask for other clicks, typing or shortcuts. An earlier version also had a level called “Clicks and typing”. That level is gone, and anyone who had it now has this one. Version 0.8.0 saved **Every click and keystroke** for everyone, so 0.9.1 moves it to this level once, and a message in the bar says so. If you choose it again, it stays. **Never** isn’t changed.
+**Only when it matters** is the default for new setups. Opensky asks before a step that could pay, order, send, post, share, delete, move, record, run a command, install something or accept terms. It doesn’t ask for other clicks, typing or shortcuts. Accepting cookies counts as an ordinary click. An earlier version also had a level called “Clicks and typing”. That level is gone, and anyone who had it now has this one. Version 0.8.0 saved **Every click and keystroke** for everyone, so 0.9.1 moves it to this level once, and a message in the bar says so. If you choose it again, it stays. **Never** isn’t changed.
 
 Opensky decides on this computer, using:
 
-- the name of the button or link, in 15 languages
-- the app in front. Return runs a command in a terminal and sends a message in a chat app
+- the name of the button or link, in 16 languages
+- the app in front. Return runs a command in a terminal and sends a message in a chat app. If Opensky can’t tell which app it is, as with a Mac program that has no app ID, it asks before Return
 - the key, such as Delete in File Explorer or Command + Delete
 
-A model must also say what each step causes. If any step omits that information or names an unknown effect, Opensky rejects the whole group before acting. ChatGPT, the private AI, an AI behind an API key or your own server can then send one corrected group, which goes through every check again. A declared effect can only add a question. Opensky still checks the app and the control independently.
+A model must also say what each step causes. If any step omits that information or names an unknown effect, Opensky rejects the whole group before acting. The AI can then send a corrected group, never twice in a row, which goes through every check again. A declared effect can only add a question. Opensky still checks the app and the control independently.
 
 **This can still miss something.** A page can give a button a harmless name, or draw one Opensky can’t read. If it can’t read the button, a model that was tricked by the page could call the click harmless. **Every click and keystroke** asks before each click, text entry, recording, copied screen region and most shortcuts. Use it for anything sensitive. **Never** turns the questions off. A misread request or malicious page could then trigger an action you didn’t intend.
 
 A question shows the action, the app, and the exact text with hidden characters made visible. It never shows the model’s description of its own plan. You can’t allow long text until you scroll to its end. Clicks in the first 400 ms are ignored, and no answer within 24 seconds means no.
 
-While voice is on, you can say **Allow** or the other button. Speech is recognized on this computer, even with a live model, and nothing said during a question reaches the AI. Only the whole word counts, and only if you say it after the question appears. **A video or another person could say it too**, so paying, deleting, running a command and clicking something Opensky can’t read need a click or <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Return</kbd> (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd>).
+While voice is on, you can say **Allow** or the other button. Speech is recognized on this computer, even with a live model, and nothing said during a question reaches the AI. Only the whole word counts, and only if you say it after the question appears. **A video or another person could say it too**, so paying, deleting, running a command and a shortcut Opensky doesn’t know need a click or <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Return</kbd> (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd>). If Opensky can’t read a button, it goes by what the AI says the click does. The question then shows a picture of the button, so look at it before you say **Allow**.
 
 Numbered selections and sensitive workflow steps ask at every level. Checks for target changes, your own input, repeated actions and cancellation also run at every level. Switching to another connection changes **Never** back to **Only when it matters**. Model replies and tool results can’t change this setting. Built-in commands that you say or type yourself run without a question.
 
 On Mac, Windows and X11, Opensky checks which window has keyboard focus before a typing or shortcut step and again before sending input. A missing or different window pauses the step, even if the screen looks the same. While the keyboard moves between two apps, Windows can name no window for a few milliseconds, or the taskbar. Opensky then looks again for up to 0.4 seconds and sends nothing meanwhile. A step that already has a window continues only in that one. The window identifier stays on your computer. A previous click can select a window for the next step. Focus can still change after a check, so stay at the keyboard.
 
 To type characters that aren’t on your keyboard on X11, Opensky connects to the X server on this computer and gives them unused keys of the current layout. It takes back only the keys that still hold its own characters. If it closes in that second, those unused keys keep their characters until you sign out. Without that connection, `xdotool` types them alone.
+
+Before it types on X11 or Hyprland, Opensky asks IBus or Fcitx on this computer whether an input method is on. It uses their own programs (`ibus` and `gdbus`, or `fcitx5-remote`) and passes on no part of the text. If Opensky closes while it types, the input method stays off until you switch it on again.
 
 On X11, Opensky checks keyboard focus before each character and after the last. A key already sent can still reach a newly focused window. The local AT-SPI check counts each control once and ignores inactive, stale or minimized controls. Conflicting focus reports or an incomplete search cause Opensky to compare the whole window or screen. No field contents are read.
 
@@ -177,7 +179,7 @@ Right after you answer a question, the bar can still be in the picture. If somet
 
 Moving your mouse doesn’t pause Opensky. On Linux you share one pointer, so before a click or a scroll Opensky waits up to 5 seconds for it to rest and pauses otherwise. It also pauses if the pointer leaves the target before the click. On Mac and Windows, while you type, a voice request can keep reading or pointing. When the keyboard is on another display, Opensky looks for the window at the center of the shared screen. For side-by-side windows it can check a visible button outside the window you’re typing in. It rechecks the window, the button and the picture before asking the system to press the button directly. The normal approval rules still apply. If it can’t verify a background button, it pauses without sending a mouse click. An app may itself open a window or change focus in response. Opening the bar pauses work. **Stop** and <kbd>Esc</kbd> end the session.
 
-For a foreground click, Opensky checks that the target looks the same, then sends the click to that exact place. If the app named the button or link, Opensky also asks whether it’s still the same one, and stops if it isn’t or if the app doesn’t answer. On Windows the helper can take too long to start. Only then, and only for a control without a known state, Opensky can rely on the picture if the button’s window still has the keyboard. If Opensky can’t tell which window has the keyboard, it stops. [How it shares the mouse](docs/commands.md#your-mouse-and-opensky)
+For a foreground click, Opensky checks that the target looks the same, then sends the click to that exact place. If the app named the button or link, Opensky also asks whether it’s still the same one. A page can put the same button there anew, such as after a reload. If the old one is gone, Opensky looks once more and goes on only with a button in the same window and place that has the same name, kind and state and looks the same. Otherwise nothing is sent, and the AI may decide again from a new picture, within the limits above. If you allowed the click, chose the button by its number or by a reference, or if the window is in the background, Opensky stops as soon as the old one is gone. On Windows the helper can take too long to start. Only then, and only for a control without a known state, Opensky can rely on the picture if the button’s window still has the keyboard. If Opensky can’t tell which window has the keyboard, it stops. [How it shares the mouse](docs/commands.md#your-mouse-and-opensky)
 
 **Where nothing ever stands still**, such as in a game or beside a video, the whole place can’t look the same. If it looks different, Opensky takes a few more pictures for up to about a second and sends nothing meanwhile. They stay on your computer. A change that comes to rest, such as a notification, still stops the step. If the place keeps moving, Opensky compares less. It does so up to four times within about half a second, because something like snow can pass right over the button, and goes on only if the last picture matches:
 
@@ -196,7 +198,7 @@ During the voice trial in setup, leaving the step, closing setup or pressing **S
 
 ### When Opensky starts
 
-On Mac and Windows, opening the bar turns on the microphone when speech is turned into text on your computer and you’ve already allowed the microphone. Hiding the bar turns it off. Your computer shows its own microphone sign while it’s on. Turn this off under **Settings → Voice → Start listening when Opensky opens**. If you set up an earlier version and it was off there, it stays off.
+On Mac and Windows, opening the bar turns on the microphone when speech is turned into text on your computer and you’ve already allowed the microphone. Hiding the bar, opening Settings or opening setup turns it off. Your computer shows its own microphone sign while it’s on. Turn this off under **Settings → Voice → Start listening when Opensky opens**. If you set up an earlier version and it was off there, it stays off.
 
 **A live conversation doesn’t start by itself,** because it sends your voice and your selected screen to that company. Neither does ChatGPT when it hears you directly. You can turn it on in the same place. Switching to another AI turns it off again.
 

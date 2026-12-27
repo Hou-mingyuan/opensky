@@ -38,6 +38,10 @@ const {
 // browser and GPU process start on X11, with the original environment intact.
 if (needsX11Relaunch(process.env, process.argv, process.platform))
   return relaunchX11(app);
+// Chromium gives a window that isn't shown yet only the time that other apps
+// leave over. With every core busy, a question would never get to appear, and
+// not answering means no.
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -178,7 +182,9 @@ const {
   foreground,
   typeWindowsText,
   macText,
+  macRest,
 } = require("./input-guard");
+const { typeLiterally } = require("./input-method");
 const { idleSince } = require("./idle");
 const { x11Idle } = require("./x11-idle");
 const { language, translate } = require("./i18n");
@@ -262,6 +268,7 @@ let bar,
   escapeTime = 0,
   escapeTimer,
   idleTimer,
+  waiting = false, // Somebody needs the AI's answer.
   clearMarks,
   stopActiveWatch;
 // A custom port means someone runs their own speech server.
@@ -613,7 +620,11 @@ const guard = new Guard({
   },
   showLabel: mark,
   read: () => media("frame"),
-  front: frontApp,
+  // Without an ID, nobody knows whether it's a terminal or a chat.
+  front: () => {
+    const app = frontApp();
+    return app?.id ? app : null;
+  },
   approve: async (proposal) => {
     let pressed = 0,
       clicked = false,
@@ -1000,7 +1011,12 @@ handle("openLink", (address) => {
     throw Error("Opensky only opens secure web addresses.");
   return shell.openExternal(url.href);
 });
-handle("openSetup", (step) => setup.open(step));
+// Setup is a window of its own to read and type in. Don't listen meanwhile.
+function openSetup(step) {
+  if (voice || busy) stop();
+  return setup.open(step);
+}
+handle("openSetup", openSetup);
 // Setup reports where it is. Once somebody reaches the practice, Opensky is
 // ready to use, so closing the window there doesn't start it over next time.
 const onboard = (next) => ({
@@ -1062,6 +1078,8 @@ handle("connector", async () => {
         space: "There isn’t enough free space for the ChatGPT connector.",
         changed:
           "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.",
+        certificate:
+          "Opensky couldn’t verify the server’s certificate. Check this computer’s clock, or ask whoever runs your network.",
       }[error.kind] ||
         "The ChatGPT connector couldn’t be downloaded. Check your internet connection.",
     );
@@ -1236,8 +1254,12 @@ handle("models", async () => {
 });
 const openMicrophone = () =>
   shell.openExternal(
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+    windows
+      ? "ms-settings:privacy-microphone"
+      : "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
   );
+const microphoneOff = () =>
+  ["settings", "restricted"].includes(permissionState().mic);
 const oldAccess =
   mac && app.isPackaged
     ? new OldAccess(path.join(process.resourcesPath, "../Info.plist"))
@@ -1285,8 +1307,7 @@ handle("permissions", async (action) => {
       systemPreferences,
       cleared && permissionState().mic === "allow" ? null : openMicrophone,
     ).catch(() => {});
-  if (action === "mic" && process.platform === "win32")
-    shell.openExternal("ms-settings:privacy-microphone");
+  if (action === "mic" && windows) openMicrophone();
   if (action === "help" && linux)
     shell.openExternal(
       "https://github.com/saadkamal/opensky/blob/main/docs/linux.md",
@@ -1325,6 +1346,8 @@ setupHandler("testAccess", async (event) => {
   if (!fromBar(event) || !canCheck())
     throw Error("Stop the current task and check again.");
   const { signal } = guard;
+  // Without a chosen screen, any of them will do. Take the one with the pointer.
+  if (multiple() && workScreen.automatic) workOn(pointerDisplay());
   checkingComputer = true;
   let portalMonitor, portalPointer;
   try {
@@ -1492,7 +1515,11 @@ async function show({ listen = true } = {}) {
   ui("focus");
   if (waylandOnly && previous?.error) problem(previous.error.message);
   tellNews();
-  if (opened && !busy && !voice && !windowOnly.active) ui("opened");
+  if (opened && !busy && !voice && !windowOnly.active) {
+    // The microphone's switch can have changed since the bar was last open.
+    if (windows) refreshSettings();
+    ui("opened");
+  }
 }
 // The app that gets the keyboard back on a Mac.
 const lastApp =
@@ -1937,7 +1964,7 @@ function stop(message = "") {
   driver.close?.();
   // Release the OCR pool with the session; a new one is built on demand.
   closeLabelWorker();
-  voice = busy = holding = false;
+  voice = busy = waiting = holding = false;
   visibility?.cancelFocus?.();
   visibility?.restore(false);
   presence?.setToolTip("Opensky");
@@ -1958,11 +1985,11 @@ const ranHere = (request) =>
   !!request && (request.number !== undefined || isWorkflow(request.text));
 function finish(message, kind = "done") {
   clearThinkingBar();
-  if (guard.unverified || guard.unverifiedClick) {
+  const here =
+    lesson || request === null || (!request && voice) || ranHere(request);
+  if (guard.doubtful || (here && guard.unverified)) {
     kind = "notice";
     // It held the rest back, because the keys would have gone somewhere else.
-    const here =
-      lesson || request === null || (!request && voice) || ranHere(request);
     if (here) request = null;
     else if (request) request.inspect = true;
     message =
@@ -1995,7 +2022,7 @@ function finish(message, kind = "done") {
   disarm();
   voiceHandoff = undefined;
   placed = undefined;
-  busy = false;
+  busy = waiting = false;
   if (holding === "interrupted") holding = "clicked";
   end(kind, message);
   ui("busy", false);
@@ -3113,16 +3140,19 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       // These desktops deliver each key to the current window. Never
       // queue the rest of the text while a focus change could redirect it.
       const gap = 12;
-      await driver.letters?.(s.text);
-      for (const character of s.text) {
-        const start = performance.now();
-        await checkKeys();
-        signal.throwIfAborted();
-        await driver.type(character, signal, target, check);
-        if (!localOnly && token === epoch)
-          live?.typingPause?.(performance.now() - start + gap);
-        await delay(gap);
-      }
+      await checkKeys();
+      await typeLiterally(driver, delay, async () => {
+        await driver.letters?.(s.text);
+        for (const character of s.text) {
+          const start = performance.now();
+          await checkKeys();
+          signal.throwIfAborted();
+          await driver.type(character, signal, target, check);
+          if (!localOnly && token === epoch)
+            live?.typingPause?.(performance.now() - start + gap);
+          await delay(gap);
+        }
+      });
       // A switch during the last key must stop even a single-character step.
       await checkKeys();
       typedIn = target;
@@ -3136,7 +3166,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
             : [s.text]) {
         await checkKeys();
         await driver.type(chunk, signal);
-        await delay(12);
+        await delay(mac ? macRest(chunk) : 12);
       }
     }
     // A click or key can change focus. A wait, a move or a mark can't
@@ -3213,7 +3243,9 @@ function connect() {
       // that out for 0.15 seconds after the bar is gone.
       const named =
         driver.hypr && contains(bar.getBounds(), screen.getCursorScreenPoint());
-      settled = delay(named ? 200 : 55);
+      // Windows still sends pictures with the bar for a moment. Opensky would
+      // take it for a change on the screen and not send the step.
+      settled = delay(named ? 200 : windows ? pictureLag : 55);
     }
   }
   // The image stays bound to its original target while the bar is visible.
@@ -3256,7 +3288,7 @@ function connect() {
         beforeNextStep = showStop();
     }, 600);
   }
-  return (live = new Client(key, {
+  const client = new Client(key, {
     prepare,
     tr: trace,
     provider: mode,
@@ -3265,6 +3297,7 @@ function connect() {
     ...(mode === "here"
       ? {
           server: () => onDevice.start(),
+          restart: (url) => onDevice.server.restart(url),
           pace: privatePace,
           smaller: (frame) =>
             jpeg(nativeImage.createFromDataURL(frame), 78, 1024),
@@ -3296,7 +3329,6 @@ function connect() {
         stop();
         return tr("Stopped");
       }
-      if (request?.readOnly) return undefined;
       if (learningCommand(text)) {
         request = null;
         return tr("Type workflow learning commands in the bar.");
@@ -3358,6 +3390,7 @@ function connect() {
       return act(steps);
     },
     done: (message) => {
+      waiting = false;
       if (message.startsWith("Paused · ")) return stop(message);
       // It ended without a word although a step is still missing.
       if (guard.unfinished && /^done[.!]?$/i.test(message))
@@ -3389,8 +3422,17 @@ function connect() {
       clearThinkingBar();
       return hide ?? showStop();
     },
-    error: stop,
+    error: (message) => {
+      if (waiting || voice) return stop(message);
+      // Nothing was asked of it. An answer stays, and the next request
+      // connects again.
+      if (live === client) live = null;
+    },
     status: (text) => {
+      // Somebody says something new in a live conversation. There are no words
+      // to keep, and what was typed before must not stand in for them.
+      if (request && hearsDirectly() && (text === "Listening…" || !busy))
+        request = undefined;
       if (text === "Listening…") {
         // New speech interrupts the previous task before it can finish and
         // return the bar. Restore it without taking the keyboard back.
@@ -3398,7 +3440,7 @@ function connect() {
         visibility?.restore();
         hearing = true;
       }
-      busy = true;
+      busy = waiting = true;
       ui("busy", true);
       watchEscape();
       progress(text);
@@ -3451,7 +3493,8 @@ function connect() {
       return frame;
     },
     arm,
-  }));
+  });
+  return (live = client);
 }
 ipcMain.handle("settings", (event) => {
   if (ours(event)) return settings();
@@ -3482,7 +3525,8 @@ ipcMain.on("resize", (event, width, height) => {
   position({ width, height });
 });
 ipcMain.on("stop", (event, reason) => {
-  if (setup?.trial) return setup.failedTrial();
+  if (setup?.trial)
+    return setup.failedTrial(microphoneOff() ? "microphone" : "");
   if (event.sender === bar?.webContents && reason === "microphone")
     return stop("Voice stopped. Check your microphone and try again.");
   stop();
@@ -3549,10 +3593,16 @@ async function startListening(requested, automatic) {
       if (automatic) return Promise.reject(Error("Cancelled"));
       throw error;
     });
+  // Don't wait for the speech program first, only to be refused.
+  if (windows && microphoneOff()) {
+    if (automatic) return;
+    throw Error("Voice stopped. Check your microphone and try again.");
+  }
   if (requested !== epoch) return;
   request = undefined;
   driver.beginInput?.();
   guard.access.warm?.();
+  waiting = true;
   const client = connect();
   if (requested !== epoch) return;
   if (!client.speech?.recognize) numbers.clear();
@@ -3581,9 +3631,10 @@ async function startListening(requested, automatic) {
       });
       return;
     }
+    // A newer request may be running by now.
+    if (requested !== epoch) return;
     busy = false;
   }
-  if (requested !== epoch) return;
   const target = origin();
   holding = automatic && !linux && !hearsDirectly() && bar.isFocused();
   const version = barFocusVersion;
@@ -3617,13 +3668,6 @@ ipcMain.on("warm", () => {
     return;
   try {
     const candidate = connect();
-    const report = candidate.error;
-    candidate.error = (message) => {
-      if (busy || voice) report(message);
-      else if (live === candidate) {
-        live = null;
-      }
-    };
     idleTimer = setTimeout(() => {
       if (live === candidate) {
         candidate.close();
@@ -3986,7 +4030,7 @@ ipcMain.on("next", (event, act, updateRequest) => {
       setup.focusCoach(act === "practice:last");
     return;
   }
-  if (act.startsWith("setup:")) return setup.open(act.slice(6));
+  if (act.startsWith("setup:")) return openSetup(act.slice(6));
   if (act === "listen") return ui("listen");
   if (act !== "retry" && act !== "carry") return;
   // A stale retry for a local lesson must not reopen the microphone.
@@ -4053,6 +4097,7 @@ async function run(input, command) {
   clearTimeout(idleTimer);
   const token = epoch;
   busy = true;
+  waiting = false;
   ui("busy", true);
   try {
     // Only grant a release window to Enter already held at submission.
@@ -4131,6 +4176,7 @@ async function run(input, command) {
         return;
       }
       const client = connect();
+      waiting = true;
       const request = client.ask(input);
       // Realtime starts its own epoch synchronously inside ask().
       const requestEpoch = epoch;

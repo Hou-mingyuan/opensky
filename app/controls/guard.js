@@ -1,4 +1,5 @@
 const { setTimeout: wait } = require("node:timers/promises");
+const { isDeepStrictEqual } = require("node:util");
 const {
   controlMap,
   hints,
@@ -8,7 +9,12 @@ const {
   pointTarget,
   findLabel,
 } = require("./map");
-const { referenceStep, usesReference } = require("../commands");
+const {
+  mutates,
+  nextLook,
+  referenceStep,
+  usesReference,
+} = require("../commands");
 const { unsupported } = require("../window-only");
 const { cost, needsHand } = require("./cost");
 
@@ -51,20 +57,9 @@ function needsReview(step) {
   if (step.action === "press") return !safeKey.test(step.text);
   return ["record", "copy_region", "type"].includes(step.action);
 }
-const mutates = (s) =>
-  s.action.includes("click") ||
-  ["type", "press", "scroll", "open"].includes(s.action);
-// The result of a click, scroll or app change cannot be the picture used to
-// choose a subsequent point. So a plan runs up to that click, and the AI looks
-// again before it decides about the rest.
 function upToNextLook(steps) {
-  let changes = false;
-  const end = steps.findIndex((step) => {
-    if (changes && step.action.includes("click")) return true;
-    changes ||= mutates(step);
-    return false;
-  });
-  if (end < 0) return { steps };
+  const end = nextLook(steps);
+  if (end === steps.length) return { steps };
   return {
     steps: steps.slice(0, end),
     note: `Step ${end + 1} and later were not sent. A click needs a picture from after the last change. Inspect the new image and decide about the rest again.`,
@@ -174,6 +169,8 @@ const left = (from, to) =>
 // A spreadsheet edits a cell in a box of its own, right on top of the cell.
 const elsewhereNow = (from, to) =>
   left(from, to) && (!sameWindow(from, to) || !overlap(from.field, to.field));
+// This many scrolls in a row can change what's there without a clear direction.
+const mostUnclear = 5;
 const keys = (step) => step.action === "type" || step.action === "press";
 const kindOf = ({ action, text }) =>
   action === "press" ? "press " + String(text).trim().toLowerCase() : action;
@@ -267,7 +264,7 @@ class Guard {
     this.stalled = [];
     this.blocked = false;
     this.reason = null;
-    this.hovered = this.aimed = this.newest = this.newestAt = null;
+    this.hovered = this.aimed = this.newest = this.newestHands = null;
     this.sights = new Map();
     this.unverified = false;
     this.unverifiedClick = false;
@@ -276,7 +273,8 @@ class Guard {
     this.awaited = null;
     this.lost = this.unseen = this.strayed = false;
     this.skipped = this.unplaced = this.answered = this.unfinished = false;
-    this.looks = 0;
+    this.looks = this.unclear = 0;
+    this.unmeasured = false;
     // Where Opensky's own click put the cursor, while nothing can have moved it.
     this.placed = null;
     // The text or key that still has to get through before that counts again.
@@ -458,9 +456,10 @@ class Guard {
     const hands = this.hands();
     const at =
       (bounds && (await this.access.focus())) ?? (await this.windowAt?.());
-    // Hyprland measures a window on its own display.
-    const screen = at?.bounds ?? bounds;
-    if (!at || !screen) return null;
+    // Hyprland measures a window on its own display. With a scale on X11, the
+    // places of controls mean nothing, but a window is still known in pixels.
+    const screen = at && (at.bounds ?? bounds ?? this.area());
+    if (!screen) return null;
     const { window, source, field } = at;
     return {
       window,
@@ -510,7 +509,7 @@ class Guard {
     const { sights } = this;
     if (frame) {
       this.newest = frame;
-      this.newestAt = hands?.at ?? null;
+      this.newestHands = hands ?? null;
     }
     if (!frame || !this.access.focus || sights.has(frame)) return;
     const focus = this.focusedIn(hands).then((at) => {
@@ -531,7 +530,7 @@ class Guard {
     const frame = await this.read();
     signal.throwIfAborted();
     if (!frame || hit([item], item.x, item.y) !== item) stale();
-    this.observation = { frame, map: [item] };
+    this.observation = { frame, map: [item], exact: true };
   }
   async point(text, language) {
     const target = pointTarget(text, language);
@@ -584,7 +583,8 @@ class Guard {
       frame,
       map: this.map({ named }),
       focus: this.sights.get(frame) ?? null,
-      at: frame === this.newest ? this.newestAt : null,
+      hands: frame === this.newest ? this.newestHands : null,
+      app: this.front()?.id,
     });
     const capture = (this.capture = { observation: current, used: false });
     if (share !== true) {
@@ -664,12 +664,20 @@ class Guard {
     if (!seen || (seen === "elsewhere" && this.unverified)) return;
     this.awaited = this.reason = null;
     this.unverified = this.unverifiedClick = this.unseen = false;
+    this.unmeasured = false;
     // After a click or a key, something else can have changed meanwhile. Only
     // text or a scroll that is there for sure lets the AI do the same again.
     if (seen === "certain") {
       this.retry = null;
       this.stalled = [];
+      this.unclear = 0;
     }
+  }
+  // Whether to ask the person if the last step worked. The AI saw what a scroll
+  // changed before it finished, so its answer can stand.
+  get doubtful() {
+    const unclear = this.unmeasured && !this.lost;
+    return (this.unverified && !unclear) || this.unverifiedClick;
   }
   // Whether nothing shows yet for the last step.
   get uncertain() {
@@ -823,7 +831,7 @@ class Guard {
         kind,
         app,
         words,
-        hand: needsHand(step, kind, item),
+        hand: needsHand(step, kind),
       };
       const answer = await this.approve(proposal);
       if (!answer) throw Error("Action cancelled");
@@ -840,6 +848,8 @@ class Guard {
       signal.throwIfAborted();
     }
     const before = { frame, target: item?.target };
+    // Someone chose or allowed exactly this one, so no other one will do.
+    before.exact = !!(goal || allowed || background || observation?.exact);
     before.place = {
       check,
       box: item && { x: item.left, y: item.top, w: item.w, h: item.h },
@@ -980,14 +990,25 @@ class Guard {
       }, 35);
       let ok;
       const hands = this.hands();
+      const press = (target) =>
+        this.access.run("press", { ...target, check: verify });
       try {
-        ok = await this.access.run("press", { ...item.target, check: verify });
+        ok = await press(item.target);
+        if (ok === "changed" && !paused) {
+          const again = await this.sameControl(before, step);
+          const now = again && (await this.read());
+          signal.throwIfAborted();
+          if (again && this.patchMatches(frame, now, step))
+            ok = await press(again);
+        }
       } finally {
         finished = true;
         clearInterval(poll);
       }
       if (paused) throw paused;
       signal.throwIfAborted();
+      // It went away before anything was sent.
+      if (ok === "changed") background ? stale() : redrawn(step);
       // Only a foreground button can fall back to the real pointer, and
       // only if the helper confirms it didn't send anything.
       if (goal && (ok === "unsent" || ok === "pointer")) stale();
@@ -1012,6 +1033,24 @@ class Guard {
       return { pressed: true, hands };
     }
     return before;
+  }
+  // A page can put the same button there anew, such as after a reload or when a
+  // list is brought up to date. The old one is gone then, and nothing was sent.
+  // It has to be in the same window and place with the same name and state. The
+  // caller checks that it looks the same too.
+  async sameControl(before, step) {
+    if (before.exact) return null;
+    const again = hit(await this.map(), step.x, step.y);
+    this.signal.throwIfAborted();
+    const { window, control } = again?.target ?? {};
+    const { target } = before;
+    if (
+      window !== target.window ||
+      !isDeepStrictEqual({ ...control, id: 0 }, { ...target.control, id: 0 })
+    )
+      return null;
+    this.attempt = signature(step, again);
+    return (before.target = again.target);
   }
   // Only Windows can identify the foreground window synchronously and count
   // both kinds of input. Movement of the person's own pointer is harmless.
@@ -1140,7 +1179,7 @@ class Guard {
     // After a key of theirs, the AI has to click the box again. That's fine as
     // long as they are still in that window and haven't moved the mouse either.
     const stayed = async () => {
-      if (!pressed) return this.stayed(step, seen, observation.at);
+      if (!pressed) return this.stayed(step, seen, observation);
       const now = await this.focused();
       if (!seen || !now || !sameWindow(seen, now)) return false;
       return this.pressed(this.placed.at);
@@ -1200,15 +1239,23 @@ class Guard {
   // Whether the person is still where they were when that picture was taken, as
   // far as the system says. They may click elsewhere in the same window while
   // Opensky clicks, but text could follow them into another chat.
-  async stayed(step, seen, since) {
+  async stayed(step, seen, { hands, app }) {
+    // An app that is busy can fail to name its window for that picture.
+    if (!seen)
+      return this.front()?.id === app && this.idle(hands, this.hands());
     const now = await this.focused();
-    if (!seen || !now) return this.untouched(since ?? -Infinity);
+    if (!now) return this.untouched(hands?.at ?? -Infinity);
     if (!sameWindow(seen, now)) return false;
     if (!keys(step)) return true;
     if (keyArea(seen, now) === false) return false;
-    if ([seen, now].some((at) => at.clicks == null || at.strokes == null))
-      return this.untouched(since ?? -Infinity);
-    return seen.clicks === now.clicks && seen.strokes === now.strokes;
+    return this.idle({ ...seen, at: hands?.at }, now);
+  }
+  // Whether nobody clicked or pressed a key from one count to the next. Where
+  // nobody counts, the system may still tell.
+  idle(from, to) {
+    if ([from, to].some((at) => at?.clicks == null || at.strokes == null))
+      return this.untouched(from?.at ?? -Infinity);
+    return from.clicks === to.clicks && from.strokes === to.strokes;
   }
   // Typing takes a while, and by clicking the person can choose another box, or
   // another chat in the same one. Call this before each part of the text. A page
@@ -1234,16 +1281,26 @@ class Guard {
         h = (24 * 1000) / height;
       area = { x: step.x - w / 2, y: step.y - h / 2, w, h };
     }
-    await this.recheck({ ...before, focus: null }, step, area);
+    const now = { ...before, focus: null };
+    await this.recheck(now, step, area);
+    before.target = now.target;
   }
   async recheck(before, step, area) {
-    const { target, frame, unanswered } = before;
+    const { frame, unanswered } = before;
+    let { target } = before;
     const { signal } = this;
     if (before.verify) await before.verify();
-    const same =
-      target &&
-      (unanswered ? "late" : await this.access.run("matches", target));
-    signal.throwIfAborted();
+    const matches = async () => {
+      const answer = await this.access.run("matches", target);
+      signal.throwIfAborted();
+      return answer;
+    };
+    let same = target && (unanswered ? "late" : await matches());
+    if (target && same !== "late" && same !== true) {
+      target = await this.sameControl(before, step);
+      same = target && (await matches());
+      if (same !== true) before.exact ? stale() : redrawn(step);
+    }
     if (same === "late") {
       // Pixels alone can't confirm a control after a redraw or tell whether
       // a toggle changed while the person was considering the click.
@@ -1259,7 +1316,7 @@ class Guard {
       const at = await this.focused();
       signal.throwIfAborted();
       if (at?.window !== target.window) stale();
-    } else if (target && same !== true) stale();
+    }
     const now = await this.read();
     signal.throwIfAborted();
     if (
@@ -1387,16 +1444,24 @@ class Guard {
       // The text goes on from there, so look for it in the whole window.
       if (tiny(field)) field = overlap(frame, everything);
     }
-    const unchanged = (frame) =>
-      frame === earlier ||
-      (local && this.patchMatches(earlier, frame, step)) ||
-      (scrolling &&
-        !this.scrollChanged(earlier, frame, {
+    // Null if much changed where it scrolled, but nobody can tell how far.
+    let scrolled = false;
+    const unchanged = (frame) => {
+      scrolled =
+        !!scrolling &&
+        frame !== earlier &&
+        this.scrollChanged(earlier, frame, {
           ...scrolling,
           mouse: scrolling.mouse?.(),
           dy: step.dy,
-        })) ||
-      (field && !this.leftText(earlier, frame, field, step.text));
+        });
+      return (
+        frame === earlier ||
+        (local && this.patchMatches(earlier, frame, step)) ||
+        (scrolling && !scrolled) ||
+        (field && !this.leftText(earlier, frame, field, step.text))
+      );
+    };
     let frame = await next();
     let same = unchanged(frame);
     // If pictures are late, the first one can still be from before.
@@ -1670,22 +1735,35 @@ class Guard {
       !this.strayed
         ? (later) => {
             if (opening && hand?.atApp?.() === false) return null;
-            if (scrolling || field) return unchanged(later) ? null : "certain";
-            // Their own click or key since then can be the reason too.
+            // Their own click or key since then can be the reason, even
+            // for text in the same field or a page that moved.
             const { clicks, strokes } = this.hands();
             if (clicks !== now.clicks || strokes !== now.strokes) return null;
+            if (scrolling || field) return unchanged(later) ? null : "certain";
             if (local && !unchanged(later)) return "here";
             if (this.patchMatches(earlier, later, { action: "wait" }))
               return null;
             return local ? "elsewhere" : "here";
           }
         : null;
+    // A long scroll can leave nothing to compare. The AI sees where it went, so
+    // it may go on, but not forever.
+    const unmeasured = same && scrolled === null;
+    this.unclear = unmeasured ? this.unclear + 1 : same ? this.unclear : 0;
+    this.unmeasured = unmeasured && this.unclear <= mostUnclear;
     this.retry =
-      (same && !anew && !beside) || unconfirmed ? this.attempt : null;
+      (same && !anew && !beside && !this.unmeasured) || unconfirmed
+        ? this.attempt
+        : null;
     this.retryPoint = unconfirmed ? signature(step) : null;
     if (this.unverified || this.unverifiedClick) {
       this.reason = unconfirmed ? "state" : local ? "click" : step.action;
-      if (this.attempt && !anew && this.stalled.length < 3) {
+      if (
+        this.attempt &&
+        !anew &&
+        !this.unmeasured &&
+        this.stalled.length < 3
+      ) {
         // Store no extra typed text. A failed typing action is enough to
         // require the person to check the field before any more typing.
         this.stalled.push({
@@ -1708,7 +1786,8 @@ class Guard {
     this.cached = { frame, hands, at: captured };
     // Another complete call can arrive in this same model response.
     // Keep its baseline, but never reuse the previous control identities.
-    this.observation = { frame, map: null, focus: at, at: hands.at };
+    const app = this.front()?.id;
+    this.observation = { frame, map: null, focus: at, hands, app };
     // What was seen before this input no longer counts.
     this.sights.clear();
     if (at) this.sights.set(frame, Promise.resolve(at));
@@ -1727,7 +1806,9 @@ class Guard {
       );
     if (this.unverified && scrolling)
       return (
-        "Could not verify scrolling in the requested direction. Check the pane or its boundary. Do not repeat this input." +
+        (this.unmeasured
+          ? "The content there changed, but Opensky could not verify how far it scrolled. Look where it is now before you decide whether to scroll again."
+          : "Could not verify scrolling in the requested direction. Check the pane or its boundary. Do not repeat this input.") +
         (more ? " Remaining actions were skipped." : "")
       );
     if (sent) return beside ? nearby : uncertainClick;

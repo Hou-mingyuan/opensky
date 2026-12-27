@@ -241,6 +241,7 @@ const parts = (audio) =>
   audio.length > 44
     ? Math.ceil((audio.length - 44) / (audio.readUInt32LE(28) * 30)) || 1
     : 1;
+const fullWindow = 1500; // 30 seconds at 20 ms per position.
 // Whisper normally encodes up to 30 seconds, even for a short command.
 // Keep the whole clip plus at least 512 positions of padding on slower
 // machines. Only shorten the bundled server's window for our mono PCM16.
@@ -260,7 +261,7 @@ function speechWindow(audio) {
     return;
   // One position per 20 ms at 16 kHz.
   const positions = Math.max(1024, Math.ceil((audio.length - 44) / 640) + 512);
-  if (positions < 1500) return String(positions);
+  if (positions < fullWindow) return positions;
 }
 // The languages this computer is set to, as Whisper names them.
 let own = [];
@@ -314,9 +315,21 @@ async function transcribe(wav, request, signal, language, tr) {
     const hint = vocabulary[spoken];
     if (hint) form.append("prompt", hint);
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(limit)]);
+    // Our own server got sound that it can read, so it is what's broken.
+    const failed = (text) => {
+      server?.restart(url);
+      return Error(server ? "Voice stopped unexpectedly. Try again." : text);
+    };
     const timeout = (error) => {
-      if (server && !signal.aborted && error?.name === "TimeoutError")
+      if (server && !signal.aborted && error?.name === "TimeoutError") {
+        // On a slow computer, a clip can take too long once. The next one gets
+        // a shorter window. One that was quick before, or takes too long again,
+        // is stuck.
+        const slow =
+          server.inferenceMs >= limit / 4 && server.inferenceMs < limit;
+        if (!slow) return failed();
         server.inferenceMs = limit;
+      }
       return timeoutError(
         error,
         signal,
@@ -341,15 +354,15 @@ async function transcribe(wav, request, signal, language, tr) {
     });
     if (requestSignal.aborted) throw timeout(requestSignal.reason);
     if (!res.ok)
-      throw Error("Local speech recognition failed. Check whisper-server.");
+      throw failed("Local speech recognition failed. Check whisper-server.");
     const data = await res.json().catch((error) => {
       if (requestSignal.aborted || error?.name === "TimeoutError")
         throw timeout(requestSignal.reason ?? error);
-      throw Error("Local speech recognition failed. Check whisper-server.");
+      throw failed("Local speech recognition failed. Check whisper-server.");
     });
     if (requestSignal.aborted) throw timeout(requestSignal.reason);
     if (typeof data?.text !== "string")
-      throw Error("Missing local transcript.");
+      throw failed("Missing local transcript.");
     // A longer request can come back in several lines.
     const line = data.text.replace(/\s+/g, " ");
     const trimmed = cleanTranscript(line, language);
@@ -375,7 +388,12 @@ async function transcribe(wav, request, signal, language, tr) {
         : (await read(spoken ?? "auto", false)).text;
     if (text && spoken) server.spoken = spoken;
   } else ({ text } = await read(token, false));
-  if (server) server.inferenceMs = performance.now() - started;
+  if (server) {
+    // Estimate the cost of the next full window. Otherwise a 290 ms read
+    // with less padding can queue a much slower preview ahead of the command.
+    const elapsed = performance.now() - started;
+    server.inferenceMs = window ? (elapsed * fullWindow) / window : elapsed;
+  }
   return text;
 }
 module.exports = {

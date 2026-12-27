@@ -12,6 +12,7 @@ const {
   transcribe,
   usePackagedWhisper,
   expectLanguages,
+  canPreviewSpeech,
   WhisperUnavailable,
 } = require("../app/local-services");
 
@@ -39,8 +40,10 @@ function fixture(options = {}) {
       stdio,
       pid: launched.length + 1,
       stdin: Object.assign(new EventEmitter(), { end() {} }),
-      kill() {
+      kill(signal) {
         child.killed = true;
+        // One that hangs doesn't get to handle any other signal.
+        assert.equal(signal, "SIGKILL");
       },
     });
     launched.push(child);
@@ -51,6 +54,7 @@ function fixture(options = {}) {
     platform: "win32",
     arch: "x64",
     request: healthy,
+    prioritize() {},
     ...options,
     spawn,
   });
@@ -76,6 +80,42 @@ test("the packaged server is private to Opensky and starts once", async () => {
     new URL(await other.server.start()).pathname,
     new URL(a).pathname,
   );
+});
+
+// A program that keeps one processor busy makes the others wait for it.
+test("the packaged Whisper leaves one processor to everything else", async (t) => {
+  for (const [processors, threads] of [
+    [1, "1"],
+    [2, "1"],
+    [4, "3"],
+    [5, "4"],
+    [16, "4"],
+  ]) {
+    t.mock.method(os, "availableParallelism", () => processors);
+    const { server, launched } = fixture();
+    await server.start();
+    const { args } = launched[0];
+    assert.equal(args[args.indexOf("--threads") + 1], threads);
+  }
+});
+
+test("on Windows, speech goes before programs that use the whole processor", async () => {
+  const raised = [];
+  const prioritize = (...change) => raised.push(change);
+  const windows = fixture({ prioritize });
+  await windows.server.start();
+  assert.deepEqual(raised, [[1, os.constants.priority.PRIORITY_ABOVE_NORMAL]]);
+  // Other systems only let an administrator do that.
+  await fixture({ prioritize, platform: "darwin" }).server.start();
+  assert.equal(raised.length, 1);
+  // Speech still works on a PC that doesn't allow it.
+  const refused = fixture({
+    prioritize() {
+      throw Error("EACCES");
+    },
+  });
+  assert.match(await refused.server.start(), /^http:/);
+  assert.equal(refused.launched.length, 1);
 });
 
 test("a slow packaged Whisper skips previews and still runs the final command", async (t) => {
@@ -409,16 +449,117 @@ test("a slow warm-up helps the first short command without trimming a word", asy
   assert.deepEqual(sizes, ["1024", "1112", null, null, null]);
 });
 
-test("a timeout changes only the next request on the same server and never resends audio", async (t) => {
+test("a barely fast enough short window does not put a full preview ahead of the next command", async (t) => {
+  const { wave } = require("../app/speech");
+  const { server } = fixture();
+  t.after(() => {
+    server.close();
+    usePackagedWhisper(null);
+  });
+  usePackagedWhisper(server);
+  await server.start();
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const wav = wave(Buffer.alloc(32000), 16000);
+  const { signal } = new AbortController();
+  server.inferenceMs = 420;
+  for (const [ms, size, preview] of [
+    [290, "1024", false],
+    [190, "1024", true],
+    [310, null, false],
+  ]) {
+    await transcribe(
+      wav,
+      async (_, { body }) => {
+        assert.equal(body.get("audio_ctx"), size);
+        now += ms;
+        return ok({ text: "Scroll down." });
+      },
+      signal,
+      "en",
+    );
+    assert.equal(canPreviewSpeech(300), preview);
+  }
+});
+
+// After a problem with the graphics chip, a Mac refuses everything from that
+// program until it's started again.
+test("a speech program that's stuck is replaced for the next request", async (t) => {
+  t.after(() => usePackagedWhisper(null));
+  const { signal } = new AbortController();
+  const failures = {
+    "an error for every clip": async () => ({ ok: false, status: 500 }),
+    "an answer without words": async () => ok({ error: "failed" }),
+    "an answer nobody can read": async () => ({
+      ok: true,
+      json: async () => JSON.parse("<html>"),
+    }),
+    "no answer at all": async () => {
+      throw new DOMException("too long", "TimeoutError");
+    },
+  };
+  for (const [name, fail] of Object.entries(failures)) {
+    const { server, launched } = fixture();
+    t.after(() => server.close());
+    usePackagedWhisper(server);
+    const urls = [];
+    let stuck = true;
+    const request = async (url) => {
+      urls.push(url);
+      return launched.length === 1 && stuck ? fail() : healthy(url);
+    };
+    await assert.rejects(transcribe(wav, request, signal, "en"), (error) => {
+      assert.match(error.message, /Voice stopped unexpectedly|30 seconds/);
+      return true;
+    });
+    assert.equal(launched[0].killed, true, name);
+    // Nothing starts and no sound is sent again until somebody speaks.
+    assert.equal(launched.length, 1, name);
+    assert.equal(urls.length, 1, name);
+    // The old one can take a moment to go away.
+    const said = transcribe(wav, request, signal, "en");
+    launched[0].emit("exit", null);
+    assert.equal(await said, "Scroll down", name);
+    assert.equal(launched.length, 2, name);
+    assert.equal(launched[1].killed, undefined, name);
+    assert.notEqual(urls[0], urls[1], name);
+    // Somebody who presses Stop doesn't mean that the program is broken.
+    stuck = false;
+    const stop = new AbortController();
+    await assert.rejects(
+      transcribe(
+        wav,
+        async () => {
+          stop.abort();
+          throw stop.signal.reason;
+        },
+        stop.signal,
+        "en",
+      ),
+    );
+    assert.equal(launched[1].killed, undefined, name);
+  }
+});
+
+test("a server that people run themselves is never stopped", async () => {
+  for (const reply of [{ ok: false, status: 500 }, ok({ error: "failed" })])
+    await assert.rejects(
+      transcribe(wav, async () => reply, new AbortController().signal, "en"),
+      /Check whisper-server|Missing local transcript/,
+    );
+});
+
+test("on a slow computer, a timeout changes only the next request and never resends audio", async (t) => {
   t.after(() => usePackagedWhisper(null));
   const { wave } = require("../app/speech");
   const data = wave(Buffer.alloc(64000, 8), 16000);
-  const { server } = fixture();
+  const { server, launched } = fixture();
   t.after(() => server.close());
   usePackagedWhisper(server);
+  await server.start();
   const sizes = [];
-  for (const failure of ["AbortError", "TimeoutError"]) {
-    await assert.rejects(
+  const fail = (failure) =>
+    assert.rejects(
       transcribe(
         data,
         async (_, { body }) => {
@@ -429,7 +570,9 @@ test("a timeout changes only the next request on the same server and never resen
         "en",
       ),
     );
-  }
+  await fail("AbortError");
+  server.inferenceMs = 9000;
+  await fail("TimeoutError");
   const read = async (_, { body }) => {
     sizes.push(body.get("audio_ctx"));
     return ok({ text: "Stop." });
@@ -439,7 +582,15 @@ test("a timeout changes only the next request on the same server and never resen
   t.after(() => other.close());
   usePackagedWhisper(other);
   await transcribe(data, read, new AbortController().signal, "en");
-  assert.deepEqual(sizes, [null, null, "1024", null]);
+  assert.deepEqual(sizes, [null, "1024", "1024", null]);
+  assert.equal(launched.length, 1);
+  // Twice in a row is more than slow.
+  usePackagedWhisper(server);
+  server.inferenceMs = 9000;
+  await fail("TimeoutError");
+  assert.equal(launched[0].killed, undefined);
+  await fail("TimeoutError");
+  assert.equal(launched[0].killed, true);
 });
 
 // Answers like the packaged server: the words, and with `verbose_json` how
